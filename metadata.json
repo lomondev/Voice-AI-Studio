@@ -1,0 +1,6 @@
+{
+  "name": "LaoVoice & Multilingual AI Studio - ລາວ • ໄທ • English",
+  "description": "Multi-Language Text-to-Speech Studio with native Lao, Thai, and English voices, custom speech direction, and second-by-second timeline cues.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
