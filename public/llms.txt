@@ -1,0 +1,36 @@
+# LaoVoice AI Studio Pro
+
+> Multilingual AI Voice Synthesis, Long-Text Safe Auto-Chunking, Timeline Dubbing, Multi-Speaker Dialogue, and Voice Cloning Studio for Lao, Central Thai, Isan (Northeastern Thai), and English — powered by Google AI Gemini TTS (gemini-3.8-flash-lite-tts & gemini-3.8-flash-tts).
+
+## Discovery & Machine-Readable Endpoints
+- Full JSON tool & workflow spec: GET /api/agent-guide
+- Health & active model check: GET /api/health
+- Monthly API budget guard: GET /api/tts/budget
+- List saved cloned voices: GET /api/tts/cloned-voices
+
+## Google AI Safety Rules (CRITICAL FOR ALL AI AGENTS)
+1. NEVER send an unchunked multi-minute script as a single monolithic prompt to raw TTS models — long single requests cause tone drift, skipped phrases, or truncation.
+2. SAFE CHUNK LIMITS (automatically enforced by this studio's backend):
+   - Lao / Thai / Isan: <= 240 chars per chunk (short: 160, balanced: 240 [recommended], long: 320)
+   - English: <= 380 chars per chunk (short: 240, balanced: 380 [recommended], long: 480)
+3. All synthesis routes (/api/tts/generate, /api/tts/generate-timeline, /api/tts/dialogue) automatically split long text on paragraph, sentence, clause, and Lao/Thai word boundaries, synthesize sequentially with S-curve de-clicking, and stitch into one seamless 24kHz WAV master with 180ms breath gaps.
+4. NEVER put control tags like <breath>, [pause], URLs, or emojis inside spoken text. Put delivery notes in the "instruction" field and use commas or newlines for natural pauses.
+
+## Core API Endpoints
+- POST /api/tts/preview-chunks
+  Preview exact Gemini-safe chunks & estimated timestamps before generating audio.
+  Body: { "text": "...", "language": "lao|thai|english", "chunkPreset": "short|balanced|long", "pacing": "slow|normal|fast" }
+
+- POST /api/tts/generate
+  Synthesize short OR arbitrarily long text (e.g. 3–10 min scripts). Auto-chunks safely for Google AI and stitches into a single WAV master.
+  Body: { "text": "...", "language": "lao|thai|english", "voiceName": "Kore|Puck|Charon|Fenrir|Zephyr|Aoede", "persona": "...", "ageGroup": "child|youth|adult|elderly", "gender": "male|female", "emotion": "natural|cheerful|polite|formal|storyteller|excited", "pacing": "slow|normal|fast", "instruction": "...", "autoChunk": true, "chunkPreset": "balanced" }
+  Returns: { "audioBase64": "...", "mimeType": "audio/wav", "duration": 180.4, "chunksCount": 8, "chunks": [...] }
+
+- POST /api/tts/generate-timeline
+  Render second-by-second multi-cue timeline (with per-cue voice, emotion, and SRT/VTT timing alignment). Oversized cues are safely sub-chunked automatically.
+
+- POST /api/tts/dialogue
+  Render multi-speaker male/female/child/elderly/cloned-voice dialogues with sequential turn-taking or simultaneous overlap ("mixMode": "sequential" | "overlap", "volume": 30-150).
+
+- GET /api/tts/cloned-voices | POST /api/tts/clone-voice | DELETE /api/tts/cloned-voices/:id
+  Manage persistent custom cloned voice profiles.

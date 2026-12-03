@@ -1,5 +1,16 @@
 import React, { useState } from 'react';
-import { Music, Clock, FileText, Users, Type, ChevronDown, Filter, Sparkles, BookOpen, ShieldCheck, Globe, Mic } from 'lucide-react';
+import {
+  Music,
+  Clock,
+  FileText,
+  Users,
+  Mic,
+  BookOpen,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Type,
+} from 'lucide-react';
 import { PresetScript, LanguageMode } from '../types';
 
 interface HeaderProps {
@@ -20,299 +31,251 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   currentLanguage,
-  onSelectLanguage,
   availablePresets,
   activeTab,
   setActiveTab,
   onSelectPreset,
   onOpenGuide,
-  onOpenFilterModal,
   onOpenBudgetModal,
   selectedFont,
   setSelectedFont,
   fontScale,
   setFontScale,
 }) => {
-  const [showFontMenu, setShowFontMenu] = useState(false);
+  const [showStudioMenu, setShowStudioMenu] = useState(false);
 
   const brandTitles = {
     lao: {
-      name: 'LaoVoice AI Studio',
-      sub: 'ສະຕູດິໂອສຽງພາສາລາວ AI • 12 ສຽງທຸກໄວ & ໂຄລນສຽງ',
-      timelineTab: 'ທາມລາຍຕາມວິນາທີ',
-      singleTab: 'ບົດເວົ້າດ່ຽວ',
-      dialogueTab: 'ບົດສົນທະນາຫຼາຍໄວ',
+      name: 'LaoVoice Studio',
+      singleTab: 'ບົດເວົ້າສັ້ນ-ຍາວ',
+      timelineTab: 'ທາມລາຍ',
+      dialogueTab: 'ບົດສົນທະນາ',
       cloneTab: 'ໂຄລນສຽງ',
-      presetLabel: 'ຕົວຢ່າງບົດ',
-      guideLabel: 'ຄູ່ມື & AI Skill',
+      guideLabel: 'AI Agents & ຄູ່ມື',
+      toolsLabel: 'ຕັ້ງຄ່າ & ຕົວຢ່າງ',
     },
     thai: {
-      name: 'ThaiVoice AI Studio',
-      sub: 'สตูดิโอเสียงภาษาไทย & ภาษาอีสาน AI • ทุกวัย & โคลนเสียงตัวคุณเอง',
-      timelineTab: 'ไทม์ไลน์ตามวินาที',
-      singleTab: 'บทพูดเดี่ยว',
-      dialogueTab: 'บทสนทนาหลายวัย',
+      name: 'ThaiVoice Studio',
+      singleTab: 'บทพูดสั้น-ยาว',
+      timelineTab: 'ไทม์ไลน์',
+      dialogueTab: 'บทสนทนา',
       cloneTab: 'โคลนเสียง',
-      presetLabel: 'บทตัวอย่าง',
-      guideLabel: 'คู่มือ & AI Skill',
+      guideLabel: 'AI Agents & คู่มือ',
+      toolsLabel: 'ตั้งค่า & ตัวอย่าง',
     },
     english: {
-      name: 'VoicePro AI Studio',
-      sub: 'Multilingual AI Voice Studio • Natural Voices & Voice Cloning',
-      timelineTab: 'Timeline Cues',
-      singleTab: 'Single Script',
-      dialogueTab: 'Dialogue Studio',
+      name: 'VoicePro Studio',
+      singleTab: 'Script Studio',
+      timelineTab: 'Timeline',
+      dialogueTab: 'Dialogue',
       cloneTab: 'Voice Clone',
-      presetLabel: 'Sample Scripts',
-      guideLabel: 'AI Skill & Guide',
+      guideLabel: 'AI Agents & Guide',
+      toolsLabel: 'Presets & Font',
     },
   };
 
-  const currentCopy = brandTitles[currentLanguage] || brandTitles.lao;
+  const copy = brandTitles[currentLanguage] || brandTitles.lao;
 
   return (
-    <header className="border-b border-[#1b2233] bg-[#0b0f17]/95 backdrop-blur-md sticky top-0 z-40 px-3 sm:px-6 py-2 transition-colors">
-      <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-2.5">
-        {/* Brand & Language Switcher */}
-        <div className="flex items-center gap-2.5">
+    <header className="border-b border-[#1b2233] bg-[#0b0f17]/95 backdrop-blur-md sticky top-0 z-40 px-3 sm:px-6 h-14 flex items-center">
+      <div className="max-w-7xl mx-auto w-full flex items-center justify-between gap-3">
+        {/* Left: Clean Brand Wordmark */}
+        <div className="flex items-center gap-2.5 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
             <Music className="w-4 h-4 stroke-[2.2]" />
           </div>
-          <div>
-            <div className="flex items-center gap-1.5">
-              <h1 className="font-semibold text-sm text-slate-100 tracking-tight">
-                {currentCopy.name}
-              </h1>
-              <span className="text-[9px] font-mono tracking-wider text-amber-400 uppercase bg-amber-500/10 px-1 py-0.2 rounded border border-amber-500/20">
-                PRO TTS
-              </span>
-            </div>
-            <p className="text-[10px] text-slate-400 leading-none">
-              {currentCopy.sub}
-            </p>
-          </div>
+          <h1 className="font-semibold text-sm text-slate-100 tracking-tight whitespace-nowrap">
+            {copy.name}
+          </h1>
         </div>
 
-        {/* Center: Language Mode Switcher */}
-        <div className="flex items-center p-0.5 bg-[#0e131f] rounded-lg border border-[#222d44] text-xs font-medium">
+        {/* Center: Primary Workspace Mode Tabs */}
+        <nav
+          aria-label="Studio workspace modes"
+          className="flex items-center p-0.5 bg-[#101522] rounded-lg border border-[#1d263b] text-xs font-medium overflow-x-auto"
+        >
           <button
             type="button"
-            onClick={() => onSelectLanguage('lao')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-all ${
-              currentLanguage === 'lao'
-                ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-            title="ປ່ຽນເປັນໂໝດພາສາລາວ (Lao Mode)"
-          >
-            <span>🇱🇦</span>
-            <span>ພາສາລາວ</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onSelectLanguage('thai')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-all ${
-              currentLanguage === 'thai'
-                ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-            title="เปลี่ยนเป็นโหมดภาษาไทย (Thai Mode)"
-          >
-            <span>🇹🇭</span>
-            <span>ภาษาไทย</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onSelectLanguage('english')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-all ${
-              currentLanguage === 'english'
-                ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-            title="Switch to English Mode (US/UK Voices)"
-          >
-            <span>🇺🇸</span>
-            <span>English</span>
-          </button>
-        </div>
-
-        {/* Tab Switcher - Segmented Control */}
-        <div className="flex items-center p-0.5 bg-[#101522] rounded-lg border border-[#1d263b] text-xs font-medium">
-          <button
-            onClick={() => setActiveTab('timeline')}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-md transition-all ${
-              activeTab === 'timeline'
-                ? 'bg-[#222d44] text-amber-300 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Clock className="w-3.5 h-3.5" />
-            <span>{currentCopy.timelineTab}</span>
-          </button>
-
-          <button
+            data-agent-action="tab-single"
             onClick={() => setActiveTab('single')}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-md transition-all ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'single'
-                ? 'bg-[#222d44] text-amber-300 font-semibold shadow-sm'
+                ? 'bg-[#222d44] text-amber-300 font-semibold'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             <FileText className="w-3.5 h-3.5" />
-            <span>{currentCopy.singleTab}</span>
+            <span>{copy.singleTab}</span>
           </button>
 
           <button
+            type="button"
+            data-agent-action="tab-timeline"
+            onClick={() => setActiveTab('timeline')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'timeline'
+                ? 'bg-[#222d44] text-amber-300 font-semibold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>{copy.timelineTab}</span>
+          </button>
+
+          <button
+            type="button"
+            data-agent-action="tab-dialogue"
             onClick={() => setActiveTab('dialogue')}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-md transition-all ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'dialogue'
-                ? 'bg-[#222d44] text-amber-300 font-semibold shadow-sm'
+                ? 'bg-[#222d44] text-amber-300 font-semibold'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>{currentCopy.dialogueTab}</span>
+            <span>{copy.dialogueTab}</span>
           </button>
 
           <button
+            type="button"
+            data-agent-action="tab-clone"
             onClick={() => setActiveTab('clone')}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-md transition-all ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'clone'
-                ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
-                : 'text-amber-400/90 hover:text-amber-300 hover:bg-[#182133]'
+                ? 'bg-amber-500 text-slate-950 font-semibold'
+                : 'text-slate-300 hover:text-amber-300'
             }`}
-            title="ໂຄລນສຽງຂອງເຈົ້າເອງ (Record/Upload Voice Clone)"
           >
-            <Mic className="w-3.5 h-3.5 stroke-[2.2]" />
-            <span>{currentCopy.cloneTab}</span>
+            <Mic className="w-3.5 h-3.5" />
+            <span>{copy.cloneTab}</span>
           </button>
-        </div>
+        </nav>
 
-        {/* Studio Utilities */}
-        <div className="flex items-center gap-1 flex-wrap justify-end">
-          {/* Font Selector (Relevant for Lao/Thai) */}
+        {/* Right: Concise Utilities */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            data-agent-action="open-agent-guide"
+            onClick={onOpenGuide}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#131926] hover:bg-[#1a2234] border border-[#222c42] text-xs text-slate-200 transition-colors whitespace-nowrap shrink-0"
+            title="AI Agents Guide (AGENTS.md / llms.txt / SKILL.md)"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+            <span className="hidden md:inline">{copy.guideLabel}</span>
+          </button>
+
+          {onOpenBudgetModal && (
+            <button
+              type="button"
+              data-agent-action="open-budget-guard"
+              onClick={onOpenBudgetModal}
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#131926] hover:bg-[#1a2234] border border-[#222c42] text-xs text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0"
+              title="Monthly API Budget Guard ($20.00/mo)"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="font-mono tabular-nums text-[11px] text-emerald-400">$20/mo</span>
+            </button>
+          )}
+
+          {/* Presets + Font Settings Popover */}
           <div className="relative">
             <button
-              onClick={() => setShowFontMenu(!showFontMenu)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#131926] hover:bg-[#182133] border border-[#222c42] text-xs text-slate-300 hover:text-white transition-colors"
-              title="ຕັ້ງຄ່າຟອນ ແລະ ຂະໜາດຕົວໜັງສື"
+              type="button"
+              onClick={() => setShowStudioMenu(!showStudioMenu)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#131926] hover:bg-[#1a2234] border border-[#222c42] text-xs text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0"
+              title={copy.toolsLabel}
+              aria-label="Presets and display font settings"
             >
-              <Type className="w-3.5 h-3.5 text-amber-400" />
-              <span>
-                {selectedFont === 'noto-sans'
-                  ? 'Noto Sans (ມາດຕະຖານ)'
-                  : selectedFont === 'phetsarath'
-                  ? 'Phetsarath'
-                  : 'Noto Serif'}
-              </span>
-              <ChevronDown className="w-3 h-3 text-slate-500" />
+              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+              <span className="hidden lg:inline">{copy.toolsLabel}</span>
             </button>
 
-            {showFontMenu && (
+            {showStudioMenu && (
               <>
                 <div
                   className="fixed inset-0 z-40"
-                  onClick={() => setShowFontMenu(false)}
+                  onClick={() => setShowStudioMenu(false)}
                 />
-                <div className="absolute right-0 mt-1.5 w-64 p-3 bg-[#111622] border border-[#222c42] rounded-xl shadow-2xl z-50 space-y-3">
+                <div className="absolute right-0 mt-2 w-72 p-3 bg-[#111622] border border-[#222c42] rounded-xl shadow-2xl z-50 space-y-3">
+                  {/* Sample Scripts */}
                   <div>
-                    <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
-                      ເລືອກຟອນ / Font Family
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
+                      <Sparkles className="w-3 h-3 text-amber-400" />
+                      <span>
+                        {currentLanguage === 'thai'
+                          ? 'บทตัวอย่าง'
+                          : currentLanguage === 'english'
+                          ? 'Sample Scripts'
+                          : 'ຕົວຢ່າງບົດ'}
+                      </span>
                     </div>
-
-                    <div className="space-y-1">
-                      <button
-                        onClick={() => {
-                          setSelectedFont('noto-sans');
-                          setShowFontMenu(false);
-                        }}
-                        className={`w-full text-left p-2 rounded-lg text-xs transition-colors flex items-center justify-between font-noto-sans ${
-                          selectedFont === 'noto-sans'
-                            ? 'bg-amber-500/15 text-amber-300 font-bold border border-amber-500/30'
-                            : 'hover:bg-[#182133] text-slate-200'
-                        }`}
-                      >
-                        <div>
-                          <div className="font-medium">Noto Sans (ມາດຕະຖານ / มาตรฐาน)</div>
-                          <div className="text-[10px] text-slate-400">
-                            ອ່ານງ່າຍ ຄົມຊັດ ສະອາດຕາ (Lao/Thai/EN)
+                    <div className="space-y-1 max-h-44 overflow-y-auto">
+                      {availablePresets.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectPreset(preset);
+                            setShowStudioMenu(false);
+                          }}
+                          className="w-full text-left p-2 rounded-lg hover:bg-[#182133] transition-colors text-xs"
+                        >
+                          <div className="font-medium text-slate-200">
+                            {currentLanguage === 'english' ? preset.titleEn : preset.titleLao}
                           </div>
-                        </div>
-                        {selectedFont === 'noto-sans' && (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold">
-                            Default
-                          </span>
-                        )}
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          setSelectedFont('phetsarath');
-                          setShowFontMenu(false);
-                        }}
-                        className={`w-full text-left p-2 rounded-lg text-xs transition-colors flex items-center justify-between font-phetsarath ${
-                          selectedFont === 'phetsarath'
-                            ? 'bg-amber-500/15 text-amber-300 font-bold border border-amber-500/30'
-                            : 'hover:bg-[#182133] text-slate-200'
-                        }`}
-                      >
-                        <div>
-                          <div className="font-medium">Phetsarath (ເພັດສະລາດ)</div>
-                          <div className="text-[10px] text-slate-400 font-sans">
-                            ຟອນຕົວຂຽນລາວດັ້ງເດີມ
+                          <div className="text-[11px] text-slate-400 line-clamp-1">
+                            {preset.description}
                           </div>
-                        </div>
-                        {selectedFont === 'phetsarath' && (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold">
-                            Active
-                          </span>
-                        )}
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          setSelectedFont('noto-serif');
-                          setShowFontMenu(false);
-                        }}
-                        className={`w-full text-left p-2 rounded-lg text-xs transition-colors flex items-center justify-between font-noto-serif ${
-                          selectedFont === 'noto-serif'
-                            ? 'bg-amber-500/15 text-amber-300 font-bold border border-amber-500/30'
-                            : 'hover:bg-[#182133] text-slate-200'
-                        }`}
-                      >
-                        <div>
-                          <div className="font-medium">Noto Serif (ເຊຣິຟ)</div>
-                          <div className="text-[10px] text-slate-400">
-                            ສຸພາບ ແບບປຶ້ມພິມ
-                          </div>
-                        </div>
-                      </button>
+                        </button>
+                      ))}
                     </div>
                   </div>
 
-                  {/* Font Scale control */}
-                  <div className="pt-2 border-t border-[#1e273b]">
-                    <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
-                      ຂະໜາດຕົວໜັງສື
+                  {/* Font Family & Scale */}
+                  <div className="pt-2.5 border-t border-[#1e273b] space-y-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                      <Type className="w-3 h-3 text-amber-400" />
+                      <span>Font & Size</span>
                     </div>
+
                     <div className="grid grid-cols-3 gap-1">
                       {[
-                        { id: 'normal', label: 'A', desc: '100%' },
-                        { id: 'medium', label: 'A+', desc: '108%' },
-                        { id: 'large', label: 'A++', desc: '118%' },
-                      ].map((s) => (
+                        { id: 'noto-sans', label: 'Noto Sans' },
+                        { id: 'phetsarath', label: 'Phetsarath' },
+                        { id: 'noto-serif', label: 'Serif' },
+                      ].map((f) => (
                         <button
-                          key={s.id}
-                          onClick={() => setFontScale(s.id as any)}
-                          className={`py-1 rounded text-center text-xs font-bold transition-colors ${
-                            fontScale === s.id
-                              ? 'bg-amber-500 text-slate-950'
+                          key={f.id}
+                          type="button"
+                          onClick={() => setSelectedFont(f.id as any)}
+                          className={`py-1.5 px-1.5 rounded text-[11px] font-medium transition-colors ${
+                            selectedFont === f.id
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
                               : 'bg-[#182133] text-slate-300 hover:bg-[#202b42]'
                           }`}
                         >
-                          {s.label} <span className="text-[9px] font-normal opacity-70">({s.desc})</span>
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1">
+                      {[
+                        { id: 'normal', label: 'A (100%)' },
+                        { id: 'medium', label: 'A+ (108%)' },
+                        { id: 'large', label: 'A++ (118%)' },
+                      ].map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setFontScale(s.id as any)}
+                          className={`py-1 rounded text-[11px] font-mono tabular-nums transition-colors ${
+                            fontScale === s.id
+                              ? 'bg-[#24314a] text-amber-300 border border-amber-500/40 font-semibold'
+                              : 'bg-[#0e131e] text-slate-400 hover:text-slate-200 border border-[#1e273b]'
+                          }`}
+                        >
+                          {s.label}
                         </button>
                       ))}
                     </div>
@@ -321,59 +284,6 @@ export const Header: React.FC<HeaderProps> = ({
               </>
             )}
           </div>
-
-          {/* Preset Selector */}
-          <div className="relative group">
-            <button className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#131926] hover:bg-[#182133] border border-[#222c42] text-xs text-slate-300 hover:text-white transition-colors">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span>{currentCopy.presetLabel}</span>
-            </button>
-            <div className="absolute right-0 mt-1.5 w-72 p-2 bg-[#111622] border border-[#222c42] rounded-xl shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
-              <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider px-2 py-1">
-                {currentLanguage === 'thai'
-                  ? 'เลือกบทตัวอย่าง (ไทย)'
-                  : currentLanguage === 'english'
-                  ? 'Sample Scripts (English)'
-                  : 'ເລືອກບົດເວົ້າຕົວຢ່າງ (ລາວ)'}
-              </div>
-              <div className="space-y-0.5 mt-1">
-                {availablePresets.map((preset) => (
-                  <button
-                    key={preset.id}
-                    onClick={() => onSelectPreset(preset)}
-                    className="w-full text-left p-2 rounded-lg hover:bg-[#182133] transition-colors text-xs"
-                  >
-                    <div className="font-medium text-slate-200">
-                      {currentLanguage === 'english' ? preset.titleEn : preset.titleLao}
-                    </div>
-                    <div className="text-[10px] text-slate-400 line-clamp-1">{preset.description}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Guide Modal Trigger */}
-          <button
-            onClick={onOpenGuide}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#131926] hover:bg-[#182133] border border-[#222c42] text-xs text-slate-300 hover:text-white transition-colors"
-            title="ຄຳແນະນຳການອອກສຽງ ແລະ ວັນນະຍຸດ"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-blue-400" />
-            <span className="hidden sm:inline">{currentCopy.guideLabel}</span>
-          </button>
-
-          {/* Budget Guard Trigger */}
-          {onOpenBudgetModal && (
-            <button
-              onClick={onOpenBudgetModal}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#131926] hover:bg-[#182133] border border-[#222c42] text-xs text-slate-300 hover:text-white transition-colors"
-              title="ລະບົບຄວບຄຸມງົບປະມານ API: $20.00 / ເດືອນ"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="font-mono text-[11px] text-emerald-400">$20/mo</span>
-            </button>
-          )}
         </div>
       </div>
     </header>

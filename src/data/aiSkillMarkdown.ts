@@ -14,37 +14,39 @@ This studio synthesizes broadcast-grade 24kHz Mono 16-bit WAV audio across **4 v
 
 ---
 
-## 2. Workflow A: 3-Minute Long-Form Solo Narration (~180 Seconds)
+## 2. Workflow A: Short & Long-Form Solo Narration (3–10+ Minutes)
 
-**Rule 1 — Never paste a 3-minute monologue into Single Script (\`QuickScriptStudio\`) as one giant block.**
-Instead, always use the **Timeline Cue Sheet + Smart Text Filter & Splitter (\`TextFilterModal\`)** so every segment is S-curve cleaned, aligned to seconds, and exported with \`.srt\`/\`.vtt\` subtitles.
+**Google AI Gemini Safe Auto-Chunking (Built-In):**
+Both **Quick / Long Script (\`POST /api/tts/generate\`)** and **Timeline Cue Sheet (\`POST /api/tts/generate-timeline\`)** automatically split long scripts into safe, model-optimal chunks for \`gemini-3.8-flash-lite-tts\` / \`gemini-3.8-flash-tts\` so you never hit truncation, tone drift, or mid-word cutting errors:
+- **Lao / Thai / Isan Safe Cap**: \`240\` chars/chunk (\`short: 160\`, \`balanced: 240 [Recommended]\`, \`long: 320\`)
+- **English Safe Cap**: \`380\` chars/chunk (\`short: 240\`, \`balanced: 380 [Recommended]\`, \`long: 480\`)
+- **Smart Boundary Cutting**: Paragraphs -> Sentences -> Clauses -> Lao/Thai \`Intl.Segmenter\` word boundaries (never splits combining vowels/tones), then S-curve smoothed and stitched with 180ms breath gaps into one 24kHz WAV master.
+- **Universal AI Agent Discovery**: Read \`GET /llms.txt\` or \`GET /api/agent-guide\` (JSON), or preview exact chunks via \`POST /api/tts/preview-chunks\`.
 
 ### A1. Target Script Length Formula (For Exactly ~3 Minutes)
-| Language | Speaking Rate | 3-Minute Target Length | Recommended Cue Size |
+| Language | Speaking Rate | 3-Minute Target Length | Recommended Chunk / Cue Size |
 | :--- | :--- | :--- | :--- |
-| **Thai / Isan** | ~3.2 – 3.5 syllables/sec | **570 – 630 syllables** (~1,500–1,900 chars) | 20–26 cues @ 7–9s each |
-| **Lao** | ~3.0 – 3.4 syllables/sec | **540 – 610 syllables** (~1,400–1,800 chars) | 20–26 cues @ 7–9s each |
-| **English** | ~2.5 – 3.0 words/sec | **450 – 520 words** | 20–26 cues @ 7–9s each |
+| **Thai / Isan** | ~3.2 – 3.5 syllables/sec | **570 – 630 syllables** (~1,500–1,900 chars) | Auto-cut <=240 chars (~8–12 chunks) or 20–26 cues @ 7–9s |
+| **Lao** | ~3.0 – 3.4 syllables/sec | **540 – 610 syllables** (~1,400–1,800 chars) | Auto-cut <=240 chars (~8–12 chunks) or 20–26 cues @ 7–9s |
+| **English** | ~2.5 – 3.0 words/sec | **450 – 520 words** | Auto-cut <=380 chars (~8–10 chunks) or 20–26 cues @ 7–9s |
 
 ### A2. Script Hygiene Rules (Mandatory Before Synthesis)
-1. **NO inline control tags in spoken text**: Never write \`<breath>\`, \`[pause 0.5s]\`, or \`(พักหายใจ)\` inside cue \`text\`. Use commas (\`,\`) or sentence breaks for natural pauses; the server automatically inserts **180ms zero-noise breath gaps** between sequential cues.
+1. **NO inline control tags in spoken text**: Never write \`<breath>\`, \`[pause 0.5s]\`, or \`(พักหายใจ)\` inside cue \`text\`. Use commas (\`,\`) or sentence breaks for natural pauses; the server automatically inserts **180ms zero-noise breath gaps** between sequential chunks/cues.
 2. **Transliterate acronyms & foreign brands** when speaking Lao/Thai:
    - Examples: \`AI\` -> \`เอไอ\` / \`ເອໄອ\`, \`CEO\` -> \`ซีอีโอ\` / \`ຊີອີໂອ\`, \`50%\` -> \`50 เปอร์เซ็นต์\` / \`50 ເປີເຊັນ\`.
 3. **Strip emojis, URLs, and bullet symbols** (\`•\`, \`▪\`, \`🚀\`). Replace URLs with spoken references (e.g., \`"เว็บไซต์ทางการ"\`).
 
 ### A3. 3-Minute Emotional Pacing Blueprint
-Structure the 20–26 timeline cues into 4 dramatic acts:
-1. **Act 1 — Hook (0:00 – 0:20, Cues 1–3)**: \`emotion: "cheerful"\` or \`"enthusiastic"\` — Energetic opening question or bold statement.
-2. **Act 2 — Storytelling / Context (0:20 – 1:45, Cues 4–14)**: \`emotion: "storyteller"\` or \`"natural"\` — Steady, warm pacing (\`0.95x–1.0x\`), clear enunciation.
-3. **Act 3 — Climax / Key Insight (1:45 – 2:35, Cues 15–21)**: \`emotion: "excited"\` or \`"formal"\` — Emphasize key takeaways with slightly shorter, punchier cues (4–6s per cue).
-4. **Act 4 — Outro & Call-to-Action (2:35 – 3:00, Cues 22–24)**: \`emotion: "friendly"\` or \`"polite"\` — Warm closing with natural Lao/Thai particles (\`เด้อครับ\`, \`นะคะ\`, \`ເດີ້\`).
+Structure multi-section narrations into 4 dramatic acts (use **Send Chunks to Timeline** for per-chunk emotions):
+1. **Act 1 — Hook (0:00 – 0:20)**: \`emotion: "cheerful"\` or \`"enthusiastic"\` — Energetic opening question or bold statement.
+2. **Act 2 — Storytelling / Context (0:20 – 1:45)**: \`emotion: "storyteller"\` or \`"natural"\` — Steady, warm pacing (\`0.95x–1.0x\`), clear enunciation.
+3. **Act 3 — Climax / Key Insight (1:45 – 2:35)**: \`emotion: "excited"\` or \`"formal"\` — Emphasize key takeaways with punchier pacing.
+4. **Act 4 — Outro & Call-to-Action (2:35 – 3:00)**: \`emotion: "friendly"\` or \`"polite"\` — Warm closing with natural Lao/Thai particles (\`เด้อครับ\`, \`นะคะ\`, \`ເດີ້\`).
 
 ### A4. Step-by-Step Execution in UI
 1. Select **Language Mode** (\`ພາສາລາວ\` / \`ภาษาไทย\` / \`English\`) and choose your narrator (or your **Cloned Voice**).
-2. Set global **AI Director Instruction** (e.g. *"น้ำเสียงนักเล่าเรื่องมืออาชีพ อบอุ่น ชัดถ้อยชัดคำ เว้นจังหวะหายใจเป็นธรรมชาติ"*).
-3. Open **Filter & Split (\`TextFilterModal\`)** -> Paste the 3-minute manuscript -> Select **\`medium (7–10s)\`** or **\`long (15–20s)\`** -> Click **Inspect & Split** -> Review flagged tokens -> **Apply Replace**.
-4. Fine-tune individual cue \`emotion\` or \`instruction\` if needed.
-5. Click **Synthesize Master WAV** (\`POST /api/tts/generate-timeline\`) -> Download **WAV (24kHz)** + **SRT / VTT**.
+2. **Fast Path (Single / Long Script)**: Paste your full 1–10 minute script -> Verify the live **Gemini Safe-Chunk Preview** -> Click **Generate Speech** to auto-cut, synthesize, and download WAV + SRT in one click.
+3. **Pro Control Path (Timeline)**: Click **Send Chunks to Timeline** (or open **Filter & Split**) to customize emotion/voice per chunk -> Click **Synthesize Master WAV** -> Download **WAV (24kHz)** + **SRT / VTT**.
 
 ---
 

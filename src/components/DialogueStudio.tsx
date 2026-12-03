@@ -19,6 +19,7 @@ import { downloadBase64Wav } from '../utils/exportUtils';
 
 interface DialogueStudioProps {
   currentLanguage?: LanguageMode;
+  customVoices?: VoicePersona[];
 }
 
 const MULTI_VOICE_TEMPLATES_BY_LANG: Record<
@@ -336,7 +337,10 @@ const MULTI_VOICE_TEMPLATES_BY_LANG: Record<
   ],
 };
 
-export const DialogueStudio: React.FC<DialogueStudioProps> = ({ currentLanguage = 'lao' }) => {
+export const DialogueStudio: React.FC<DialogueStudioProps> = ({
+  currentLanguage = 'lao',
+  customVoices = [],
+}) => {
   const currentTemplates =
     MULTI_VOICE_TEMPLATES_BY_LANG[currentLanguage] || MULTI_VOICE_TEMPLATES_BY_LANG.lao;
 
@@ -359,8 +363,21 @@ export const DialogueStudio: React.FC<DialogueStudioProps> = ({ currentLanguage 
     setAudioBase64(null);
   }, [currentLanguage]);
 
+  React.useEffect(() => {
+    return () => {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current = null;
+      }
+    };
+  }, []);
+
   const resolvePersona = (personaId: string): VoicePersona => {
-    return ALL_VOICE_PERSONAS.find((v) => v.id === personaId) || ALL_VOICE_PERSONAS[0];
+    return (
+      customVoices.find((v) => v.id === personaId) ||
+      ALL_VOICE_PERSONAS.find((v) => v.id === personaId) ||
+      ALL_VOICE_PERSONAS[0]
+    );
   };
 
   const handleAddLineWithPersona = (personaId: string) => {
@@ -413,7 +430,8 @@ export const DialogueStudio: React.FC<DialogueStudioProps> = ({ currentLanguage 
     setPreviewingLineId(line.id);
 
     try {
-      let audioBase64 = lineAudioCacheRef.current[line.id];
+      const cacheKey = `${line.id}:${p.id}:${line.emotion || 'natural'}:${line.text.trim()}`;
+      let audioBase64 = lineAudioCacheRef.current[cacheKey];
       if (!audioBase64) {
         const res = await fetch('/api/tts/generate', {
           method: 'POST',
@@ -424,16 +442,16 @@ export const DialogueStudio: React.FC<DialogueStudioProps> = ({ currentLanguage 
             persona: p.nameLao,
             ageGroup: p.ageGroup,
             gender: p.gender,
-            emotion: 'natural',
+            emotion: line.emotion || 'natural',
             pacing: p.defaultPacing || 'normal',
             instruction: line.style || p.defaultInstruction,
             language: currentLanguage,
           }),
         });
-        const data = await res.json();
-        if (data.audioBase64) {
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.audioBase64) {
           audioBase64 = data.audioBase64;
-          lineAudioCacheRef.current[line.id] = audioBase64;
+          lineAudioCacheRef.current[cacheKey] = audioBase64;
         }
       }
 
@@ -571,6 +589,17 @@ export const DialogueStudio: React.FC<DialogueStudioProps> = ({ currentLanguage 
               <span>{qc.label}</span>
             </button>
           ))}
+          {customVoices.slice(0, 3).map((cv) => (
+            <button
+              key={cv.id}
+              type="button"
+              onClick={() => handleAddLineWithPersona(cv.id)}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500/12 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs transition-colors"
+            >
+              <Plus className="w-3 h-3" />
+              <span>★ {cv.nameLao}</span>
+            </button>
+          ))}
         </div>
       </div>
 
@@ -647,6 +676,23 @@ export const DialogueStudio: React.FC<DialogueStudioProps> = ({ currentLanguage 
                     }}
                     className={`text-xs font-bold px-2.5 py-1 rounded-lg border focus:outline-none ${badgeStyle} bg-gray-900`}
                   >
+                    {customVoices.length > 0 && (
+                      <optgroup
+                        label={
+                          currentLanguage === 'thai'
+                            ? '★ เสียงโคลนของคุณ (Cloned)'
+                            : currentLanguage === 'english'
+                            ? '★ Your Cloned Voices'
+                            : '★ ສຽງໂຄລນຂອງເຈົ້າ (Cloned)'
+                        }
+                      >
+                        {customVoices.map((vp) => (
+                          <option key={vp.id} value={vp.id}>
+                            ★ {vp.nameLao}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                     <optgroup
                       label={
                         currentLanguage === 'thai'

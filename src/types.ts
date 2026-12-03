@@ -21,7 +21,12 @@ export interface LaoVoicePersona {
   previewIntroSpeech?: string;
   isCloned?: boolean;
   referenceAudioBase64?: string;
+  referenceMimeType?: string;
   hasReferenceAudio?: boolean;
+  sampleDurationSec?: number;
+  analysisMode?: 'gemini-audio' | 'profile-fallback' | 'demo';
+  analysisSummary?: string;
+  sampleQuality?: 'good' | 'fair' | 'noisy';
   createdAt?: string;
 }
 

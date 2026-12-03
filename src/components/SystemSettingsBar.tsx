@@ -1,14 +1,11 @@
-import React, { useState } from 'react';
-import {
-  Save,
-  RotateCcw,
-  Check,
-  BookmarkCheck,
-} from 'lucide-react';
-import { LaoVoicePersona } from '../types';
+import React from 'react';
+import { Save, RotateCcw, RefreshCw, Check } from 'lucide-react';
+import { VoicePersona, LanguageMode } from '../types';
 
 interface SystemSettingsBarProps {
-  selectedVoice: LaoVoicePersona;
+  currentLanguage: LanguageMode;
+  onSelectLanguage: (lang: LanguageMode) => void;
+  selectedVoice: VoicePersona;
   emotion: string;
   pacing: 'slow' | 'normal' | 'fast';
   instruction: string;
@@ -21,92 +18,131 @@ interface SystemSettingsBarProps {
 }
 
 export const SystemSettingsBar: React.FC<SystemSettingsBarProps> = ({
-  selectedVoice,
-  emotion,
-  pacing,
-  instruction,
+  currentLanguage,
+  onSelectLanguage,
   onSaveSettings,
   onRestoreSettings,
   onResetDefaults,
-  lastSavedAt,
   isDirty,
   hasSavedSettings,
 }) => {
-  const [justSaved, setJustSaved] = useState(false);
-
-  const handleSave = () => {
-    onSaveSettings();
-    setJustSaved(true);
-    setTimeout(() => setJustSaved(false), 2000);
+  const copy = {
+    lao: {
+      save: 'ບັນທຶກຄ່າ',
+      saved: 'ບັນທຶກແລ້ວ',
+      restore: 'ໂຫຼດຄ່າເກົ່າ',
+      reset: 'ຣີເຊັດ',
+      langLabel: 'ພາສາ:',
+    },
+    thai: {
+      save: 'บันทึกค่า',
+      saved: 'บันทึกแล้ว',
+      restore: 'โหลดค่าเดิม',
+      reset: 'รีเซ็ต',
+      langLabel: 'ภาษา:',
+    },
+    english: {
+      save: 'Save Defaults',
+      saved: 'Saved',
+      restore: 'Restore',
+      reset: 'Reset',
+      langLabel: 'Language:',
+    },
+  }[currentLanguage] || {
+    save: 'Save Defaults',
+    saved: 'Saved',
+    restore: 'Restore',
+    reset: 'Reset',
+    langLabel: 'Language:',
   };
 
   return (
-    <div className="bg-[#111622] border border-[#1d263b] rounded-lg px-3 py-1.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
-      {/* Left: Status & Active Voice Summary */}
-      <div className="flex items-center gap-2.5 flex-wrap text-slate-300">
-        <div className="flex items-center gap-1.5 font-medium">
-          {justSaved ? (
-            <span className="flex items-center gap-1.5 text-emerald-400 font-semibold">
-              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span>ບັນທຶກຄ່າເລີ່ມຕົ້ນສຳເລັດແລ້ວ</span>
-            </span>
-          ) : hasSavedSettings && !isDirty ? (
-            <span className="flex items-center gap-1.5 text-slate-400">
-              <BookmarkCheck className="w-3.5 h-3.5 text-amber-400" />
-              <span>ຄ່າເລີ່ມຕົ້ນລະບົບ: <strong className="text-slate-200">{selectedVoice.nameLao}</strong></span>
-              {lastSavedAt && <span className="text-[10px] text-slate-500 font-mono hidden md:inline">({lastSavedAt})</span>}
-            </span>
-          ) : isDirty ? (
-            <span className="flex items-center gap-1.5 text-amber-300">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-              <span>ມີການປ່ຽນແປງຄ່າສຽງ (ກົດບັນທຶກເພື່ອຈື່ໄວ້ຮອບໜ້າ)</span>
-            </span>
-          ) : (
-            <span className="text-slate-400">
-              ສຽງຫຼັກ: <strong className="text-slate-200">{selectedVoice.nameLao}</strong>
-            </span>
-          )}
+    <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-[#111622] border border-[#1d263b] text-xs">
+      {/* Left: Language Mode Switcher */}
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-[11px] font-medium text-slate-400 hidden sm:inline">
+          {copy.langLabel}
+        </span>
+        <div
+          role="group"
+          aria-label="Language mode switcher"
+          className="flex items-center p-0.5 bg-[#0b0f17] rounded-lg border border-[#1f2940]"
+        >
+          <button
+            type="button"
+            data-agent-action="lang-lao"
+            onClick={() => onSelectLanguage('lao')}
+            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+              currentLanguage === 'lao'
+                ? 'bg-amber-500 text-slate-950 font-semibold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            🇱🇦 ພາສາລາວ
+          </button>
+
+          <button
+            type="button"
+            data-agent-action="lang-thai"
+            onClick={() => onSelectLanguage('thai')}
+            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+              currentLanguage === 'thai'
+                ? 'bg-amber-500 text-slate-950 font-semibold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            🇹🇭 ไทย & อีสาน
+          </button>
+
+          <button
+            type="button"
+            data-agent-action="lang-english"
+            onClick={() => onSelectLanguage('english')}
+            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+              currentLanguage === 'english'
+                ? 'bg-amber-500 text-slate-950 font-semibold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            🇺🇸 English
+          </button>
         </div>
       </div>
 
-      {/* Right: Actions */}
-      <div className="flex items-center gap-1.5 self-end sm:self-auto">
+      {/* Right: Memory Actions */}
+      <div className="flex items-center gap-1.5 shrink-0">
         {hasSavedSettings && isDirty && (
           <button
             type="button"
             onClick={onRestoreSettings}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#182133] hover:bg-[#202b42] text-slate-300 hover:text-white border border-[#26334d] text-[11px] transition-colors"
-            title="ໂຫຼດຄ່າສຽງ ແລະ ຄຳສັ່ງທີ່ເຄີຍບັນທຶກໄວ້"
+            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#161e2e] hover:bg-[#1e2940] text-slate-300 border border-[#243049] text-xs transition-colors whitespace-nowrap"
           >
             <RotateCcw className="w-3 h-3 text-slate-400" />
-            <span>ຄືນຄ່າ</span>
+            <span>{copy.restore}</span>
           </button>
         )}
 
         <button
           type="button"
-          onClick={handleSave}
-          disabled={justSaved}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-[11px] font-semibold transition-all ${
-            justSaved
-              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-              : isDirty
-              ? 'bg-amber-500 text-slate-950 hover:bg-amber-400 shadow-sm'
-              : 'bg-[#182133] text-slate-300 hover:text-white border border-[#26334d] hover:bg-[#202b42]'
-          }`}
-          title="ບັນທຶກສຽງ, ນ້ຳສຽງ, ຄວາມໄວ, ຄຳສັ່ງ ເປັນຄ່າເລີ່ມຕົ້ນ"
+          onClick={onResetDefaults}
+          className="flex items-center gap-1 px-2 py-1 rounded-md text-slate-400 hover:text-slate-200 hover:bg-[#161e2e] text-xs transition-colors whitespace-nowrap"
+          title={copy.reset}
         >
-          <Save className="w-3 h-3" />
-          <span>{justSaved ? 'ບັນທຶກແລ້ວ' : isDirty ? 'ບັນທຶກຄ່າເລີ່ມຕົ້ນ' : 'ບັນທຶກ'}</span>
+          <RefreshCw className="w-3 h-3" />
+          <span className="hidden sm:inline">{copy.reset}</span>
         </button>
 
         <button
           type="button"
-          onClick={onResetDefaults}
-          className="text-slate-500 hover:text-rose-400 px-2 py-1 text-[11px] transition-colors"
-          title="ຣີເຊັດເປັນຄ່າເລີ່ມຕົ້ນ"
+          onClick={onSaveSettings}
+          className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+            isDirty
+              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+              : 'bg-[#161e2e] text-emerald-400 border border-emerald-500/30'
+          }`}
         >
-          ຣີເຊັດ
+          {isDirty ? <Save className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
+          <span>{isDirty ? copy.save : copy.saved}</span>
         </button>
       </div>
     </div>

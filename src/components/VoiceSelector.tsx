@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Volume2, Check, Filter, Play, Square, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react';
 import { VoicePersona, LanguageMode } from '../types';
 
@@ -52,11 +52,20 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
   setEmotion,
 }) => {
   const [filterCategory, setFilterCategory] = useState<string>('all');
-  const [isGridExpanded, setIsGridExpanded] = useState<boolean>(true);
+  const [isGridExpanded, setIsGridExpanded] = useState<boolean>(false);
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
   const audioCacheRef = useRef<Record<string, string>>({});
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current = null;
+      }
+    };
+  }, []);
 
   const hasClonedVoices = availableVoices.some((v) => v.isCloned || v.id.startsWith('clone_'));
 
@@ -161,9 +170,9 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
             instruction: voice.defaultInstruction,
           }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setLoadingPreviewId(null);
-        if (data.audioBase64) {
+        if (res.ok && data.audioBase64) {
           audioBase64 = data.audioBase64;
           audioCacheRef.current[voice.id] = audioBase64;
         }
@@ -345,7 +354,8 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
             </div>
 
             <div className="text-[10px] text-slate-500 font-mono">
-              {filteredVoices.length} {currentLanguage === 'english' ? 'voices' : 'ສຽງ'}
+              {filteredVoices.length}{' '}
+              {currentLanguage === 'english' ? 'voices' : currentLanguage === 'thai' ? 'เสียง' : 'ສຽງ'}
             </div>
           </div>
 
@@ -358,8 +368,17 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
               return (
                 <div
                   key={voice.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
                   onClick={() => onSelectVoice(voice)}
-                  className={`relative cursor-pointer rounded-lg p-2.5 transition-all text-left border flex flex-col justify-between ${
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectVoice(voice);
+                    }
+                  }}
+                  className={`relative cursor-pointer rounded-lg p-2.5 transition-all text-left border flex flex-col justify-between outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0b0f17] ${
                     isSelected
                       ? 'bg-[#182030] border-amber-500/80 shadow-sm'
                       : 'bg-[#0f1420] hover:bg-[#151c2c] border-[#1d263b] hover:border-[#27334d]'
@@ -419,7 +438,9 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
                       ) : (
                         <>
                           <Play className="w-2 h-2 fill-current text-amber-400" />
-                          <span>{currentLanguage === 'english' ? 'Play' : 'ຟັງ'}</span>
+                          <span>
+                            {currentLanguage === 'english' ? 'Play' : currentLanguage === 'thai' ? 'ฟัง' : 'ຟັງ'}
+                          </span>
                         </>
                       )}
                     </button>

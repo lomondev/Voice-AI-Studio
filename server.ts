@@ -2,7 +2,22 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
+import { smartChunkTextForGemini } from './src/utils/textChunker.ts';
+import type { ChunkDensityPreset } from './src/utils/textChunker.ts';
+import { LLMS_TXT_CONTENT, buildAgentGuideJson } from './src/data/agentGuide.ts';
+import {
+  VOICE_CLONE_LIMITS,
+  ALLOWED_LANGUAGES,
+  ALLOWED_GENDERS,
+  ALLOWED_AGE_GROUPS,
+  ALLOWED_GEMINI_VOICES,
+  detectAudioMimeFromBytes,
+  extractWavDurationSec,
+  validateVoiceCloneMetadata,
+  validateAudioSampleSizeAndDuration,
+} from './src/utils/voiceCloneValidation.ts';
 
 dotenv.config();
 
@@ -528,13 +543,13 @@ function generateHarmonicSpeechWav(
 }
 
 /**
- * Text Task Helper with Multi-Model Fallback (gemini-3.8-flash -> gemini-3.1-flash-lite)
+ * Text Task Helper with Multi-Model Fallback (gemini-4-hydrogen -> gemini-3.1-flash-lite)
  */
 async function callGeminiTextWithFallback(params: {
   contents: any;
   config?: any;
 }): Promise<any> {
-  const models = ['gemini-3.8-flash', 'gemini-3.1-flash-lite'];
+  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
   for (const model of models) {
     try {
       const aiClient = await getAiClient();
@@ -562,9 +577,12 @@ async function generateSpeechAudio(
   style: string,
   voiceName: string,
   pacing: 'slow' | 'normal' | 'fast' = 'normal',
-  profile?: VoiceAcousticProfile
+  profile?: VoiceAcousticProfile,
+  preferFlagship = false
 ): Promise<{ audioBase64: string; duration: number; isQuotaFallback: boolean; budgetExceeded?: boolean; cloudErrorReason?: string }> {
-  const models = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
+  const models = preferFlagship
+    ? ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']
+    : ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
   const cleanText = sanitizeTextForTts(text) || text.trim();
   const sampleRate = 24000;
   let lastCloudError: string | undefined;
@@ -604,63 +622,74 @@ async function generateSpeechAudio(
   }
 
   for (const model of models) {
-    try {
-      const aiClient = await getAiClient();
-      const response = await aiClient.models.generateContent({
-        model,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: cleanText,
-                speechMetadata: {
-                  style: enrichedStyle,
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const aiClient = await getAiClient();
+        const response = await aiClient.models.generateContent({
+          model,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: cleanText,
+                  speechMetadata: {
+                    style: enrichedStyle,
+                  },
                 },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName },
               },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName },
             },
           },
-        },
-      });
+        });
 
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      if (base64Audio) {
-        const rawBuffer = Buffer.from(base64Audio, 'base64');
-        const rawPcm = extractPcmFromWav(rawBuffer);
-        const smoothedPcm = cleanAndSmoothPcmSegment(rawPcm, sampleRate);
-        const durationSec = getPcmDuration(smoothedPcm, sampleRate);
-        const wavHeader = createWavHeader(smoothedPcm.length, sampleRate, 1, 16);
-        const cleanWav = Buffer.concat([wavHeader, smoothedPcm]);
+        const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (base64Audio) {
+          const rawBuffer = Buffer.from(base64Audio, 'base64');
+          const rawPcm = extractPcmFromWav(rawBuffer);
+          const smoothedPcm = cleanAndSmoothPcmSegment(rawPcm, sampleRate);
+          const durationSec = getPcmDuration(smoothedPcm, sampleRate);
+          const wavHeader = createWavHeader(smoothedPcm.length, sampleRate, 1, 16);
+          const cleanWav = Buffer.concat([wavHeader, smoothedPcm]);
 
-        // Record usage towards monthly budget
-        recordApiUsage(durationSec);
+          // Record usage towards monthly budget
+          recordApiUsage(durationSec);
 
-        return {
-          audioBase64: cleanWav.toString('base64'),
-          duration: durationSec,
-          isQuotaFallback: false,
-        };
+          return {
+            audioBase64: cleanWav.toString('base64'),
+            duration: durationSec,
+            isQuotaFallback: false,
+          };
+        }
+        break;
+      } catch (err: any) {
+        if (err.status === 402 || (err.message && (err.message.includes('402') || err.message.includes('prepayment') || err.message.includes('depleted')))) {
+          lastCloudError = '402_PREPAYMENT_DEPLETED';
+          cloudTtsFailureCachedUntil = Date.now() + 15000;
+          cachedCloudErrorReason = '402_PREPAYMENT_DEPLETED';
+          break;
+        }
+        if (err.status === 429 || (err.message && err.message.includes('429'))) {
+          lastCloudError = '429_RATE_LIMITED';
+          cloudTtsFailureCachedUntil = Date.now() + 15000;
+          cachedCloudErrorReason = '429_RATE_LIMITED';
+          break;
+        }
+        // Retry once on transient 5xx / timeout errors before falling back to next model
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
       }
-    } catch (err: any) {
-      if (err.status === 402 || (err.message && (err.message.includes('402') || err.message.includes('prepayment') || err.message.includes('depleted')))) {
-        lastCloudError = '402_PREPAYMENT_DEPLETED';
-        cloudTtsFailureCachedUntil = Date.now() + 15000; // cache for 15s during timeline batch
-        cachedCloudErrorReason = '402_PREPAYMENT_DEPLETED';
-      } else if (err.status === 429 || (err.message && err.message.includes('429'))) {
-        lastCloudError = '429_RATE_LIMITED';
-        cloudTtsFailureCachedUntil = Date.now() + 15000; // cache for 15s
-        cachedCloudErrorReason = '429_RATE_LIMITED';
-      }
-      continue;
     }
+    if (Date.now() < cloudTtsFailureCachedUntil) break;
   }
 
   // Cloud models quota exhausted -> Seamless age/gender-tuned harmonic speech fallback
@@ -673,9 +702,191 @@ async function generateSpeechAudio(
   };
 }
 
+/**
+ * Gemini-Safe Long-Text Synthesis Engine:
+ * Automatically cuts long text into optimal Gemini TTS chunks (respecting paragraphs,
+ * sentences, clauses, and Lao/Thai word boundaries), synthesizes sequentially, and
+ * stitches all PCM segments into one seamless 24kHz WAV master with 180ms breath gaps.
+ */
+async function generateLongSpeechAudio(
+  text: string,
+  style: string,
+  voiceName: string,
+  pacing: 'slow' | 'normal' | 'fast' = 'normal',
+  profile?: VoiceAcousticProfile,
+  options?: {
+    autoChunk?: boolean;
+    chunkPreset?: ChunkDensityPreset;
+    maxCharsPerChunk?: number;
+    pauseMs?: number;
+    preferFlagship?: boolean;
+  }
+): Promise<{
+  audioBase64: string;
+  duration: number;
+  chunksCount: number;
+  maxCharsPerChunk: number;
+  chunks: Array<{ index: number; text: string; startSec: number; endSec: number; durationSec: number }>;
+  isQuotaFallback: boolean;
+  budgetExceeded?: boolean;
+  cloudErrorReason?: string;
+}> {
+  const sampleRate = 24000;
+  const pauseMs = Math.max(0, Math.min(1200, options?.pauseMs ?? 180));
+  const pauseSec = pauseMs / 1000;
+  const lang = (profile?.language as 'lao' | 'thai' | 'english') || undefined;
+
+  const chunkPlan = smartChunkTextForGemini(text, {
+    language: lang,
+    preset: options?.chunkPreset || 'balanced',
+    maxChars: options?.maxCharsPerChunk,
+    pacing,
+    pauseSec,
+  });
+
+  const shouldChunk = options?.autoChunk !== false && chunkPlan.chunks.length > 1;
+
+  if (!shouldChunk) {
+    const singleText = chunkPlan.cleanedText || text.trim();
+    const res = await generateSpeechAudio(
+      singleText,
+      style,
+      voiceName,
+      pacing,
+      profile,
+      Boolean(options?.preferFlagship)
+    );
+    const dur = Math.round(res.duration * 100) / 100;
+    return {
+      audioBase64: res.audioBase64,
+      duration: dur,
+      chunksCount: 1,
+      maxCharsPerChunk: chunkPlan.maxCharsPerChunk,
+      chunks: [{ index: 1, text: singleText, startSec: 0, endSec: dur, durationSec: dur }],
+      isQuotaFallback: res.isQuotaFallback,
+      budgetExceeded: res.budgetExceeded,
+      cloudErrorReason: res.cloudErrorReason,
+    };
+  }
+
+  const pcmParts: Buffer[] = [];
+  const chunkTimings: Array<{ index: number; text: string; startSec: number; endSec: number; durationSec: number }> = [];
+  const silenceSamples = Math.floor(sampleRate * pauseSec);
+  const silencePcm = silenceSamples > 0 ? Buffer.alloc(silenceSamples * 2, 0) : null;
+
+  let cursorSec = 0;
+  let anyFallback = false;
+  let budgetExceeded = false;
+  let lastCloudError: string | undefined;
+
+  for (let i = 0; i < chunkPlan.chunks.length; i++) {
+    const chunk = chunkPlan.chunks[i];
+    const partStyle =
+      chunkPlan.chunks.length > 1
+        ? `${style} Maintain consistent vocal timbre, pitch, and steady cadence across segment ${i + 1} of ${chunkPlan.chunks.length}.`
+        : style;
+
+    const segRes = await generateSpeechAudio(
+      chunk.text,
+      partStyle,
+      voiceName,
+      pacing,
+      profile,
+      Boolean(options?.preferFlagship)
+    );
+
+    if (segRes.isQuotaFallback) anyFallback = true;
+    if (segRes.budgetExceeded) budgetExceeded = true;
+    if (segRes.cloudErrorReason) lastCloudError = segRes.cloudErrorReason;
+
+    const pcm = extractPcmFromWav(Buffer.from(segRes.audioBase64, 'base64'));
+    const segDuration = getPcmDuration(pcm, sampleRate);
+    const startSec = Math.round(cursorSec * 100) / 100;
+    const endSec = Math.round((cursorSec + segDuration) * 100) / 100;
+
+    chunkTimings.push({
+      index: i + 1,
+      text: chunk.text,
+      startSec,
+      endSec,
+      durationSec: Math.round(segDuration * 100) / 100,
+    });
+
+    pcmParts.push(pcm);
+    cursorSec += segDuration;
+
+    if (silencePcm && i < chunkPlan.chunks.length - 1) {
+      pcmParts.push(silencePcm);
+      cursorSec += pauseSec;
+    }
+  }
+
+  const stitchedPcm = Buffer.concat(pcmParts);
+  const totalDuration = Math.round(getPcmDuration(stitchedPcm, sampleRate) * 100) / 100;
+  const wavHeader = createWavHeader(stitchedPcm.length, sampleRate, 1, 16);
+  const masterWav = Buffer.concat([wavHeader, stitchedPcm]);
+
+  return {
+    audioBase64: masterWav.toString('base64'),
+    duration: totalDuration,
+    chunksCount: chunkTimings.length,
+    maxCharsPerChunk: chunkPlan.maxCharsPerChunk,
+    chunks: chunkTimings,
+    isQuotaFallback: anyFallback,
+    budgetExceeded,
+    cloudErrorReason: lastCloudError,
+  };
+}
+
 // -------------------------------------------------------------
 // API Endpoints
 // -------------------------------------------------------------
+
+/**
+ * Universal AI Agent Discovery: /llms.txt (Plain-text guide for ALL AI agents)
+ */
+app.get('/llms.txt', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.send(LLMS_TXT_CONTENT);
+});
+
+/**
+ * Universal AI Agent Discovery: Structured JSON specification
+ */
+app.get('/api/agent-guide', (req: Request, res: Response) => {
+  const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+  const host = req.headers['x-forwarded-host'] || req.get('host') || `localhost:${port}`;
+  const baseUrl = `${protocol}://${host}`;
+  res.json(buildAgentGuideJson(baseUrl));
+});
+
+/**
+ * Preview exact Google AI safe chunks before spending TTS quota
+ */
+app.post('/api/tts/preview-chunks', (req: Request, res: Response) => {
+  const {
+    text = '',
+    language,
+    chunkPreset = 'balanced',
+    maxCharsPerChunk,
+    pacing = 'normal',
+    pauseMs = 180,
+  } = req.body || {};
+
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    return res.status(400).json({ error: 'Please provide text to preview chunks' });
+  }
+
+  const plan = smartChunkTextForGemini(text, {
+    language,
+    preset: chunkPreset,
+    maxChars: typeof maxCharsPerChunk === 'number' ? maxCharsPerChunk : undefined,
+    pacing,
+    pauseSec: Math.max(0, Math.min(1200, Number(pauseMs) || 180)) / 1000,
+  });
+
+  return res.json(plan);
+});
 
 /**
  * Check API Health & Gemini status
@@ -685,6 +896,11 @@ app.get('/api/health', (req: Request, res: Response) => {
     status: 'ok',
     hasKey: Boolean(process.env.GEMINI_API_KEY),
     model: 'gemini-3.8-flash-lite-tts',
+    flagshipModel: 'gemini-3.8-flash-tts',
+    textModel: 'gemini-4-hydrogen',
+    autoChunkingEnabled: true,
+    agentGuideUrl: '/api/agent-guide',
+    llmsTxtUrl: '/llms.txt',
   });
 });
 
@@ -732,7 +948,8 @@ app.post('/api/tts/budget', (req: Request, res: Response) => {
 });
 
 /**
- * Single Speech Generation (Supports Lao, Thai, and English)
+ * Single & Long-Text Speech Generation (Supports Lao, Thai/Isan, and English)
+ * Automatically cuts long scripts into Gemini-safe chunks and stitches seamlessly.
  */
 app.post('/api/tts/generate', async (req: Request, res: Response) => {
   try {
@@ -746,6 +963,10 @@ app.post('/api/tts/generate', async (req: Request, res: Response) => {
       emotion = 'natural',
       pacing = 'normal',
       instruction = '',
+      autoChunk = true,
+      chunkPreset = 'balanced',
+      maxCharsPerChunk,
+      pauseMs = 180,
     } = req.body;
 
     if (!text || typeof text !== 'string' || !text.trim()) {
@@ -783,21 +1004,37 @@ app.post('/api/tts/generate', async (req: Request, res: Response) => {
     }
 
     const combinedStyle = directives.join(' ');
-    const result = await generateSpeechAudio(text, combinedStyle, voiceName, pacing, {
-      ageGroup,
-      gender,
-      persona,
-      language,
-    });
+    const result = await generateLongSpeechAudio(
+      text,
+      combinedStyle,
+      voiceName,
+      pacing,
+      {
+        ageGroup,
+        gender,
+        persona,
+        language,
+      },
+      {
+        autoChunk: autoChunk !== false,
+        chunkPreset,
+        maxCharsPerChunk: typeof maxCharsPerChunk === 'number' ? maxCharsPerChunk : undefined,
+        pauseMs: typeof pauseMs === 'number' ? pauseMs : 180,
+      }
+    );
 
     return res.json({
       audioBase64: result.audioBase64,
       mimeType: 'audio/wav',
       duration: result.duration,
       charCount: text.length,
+      chunksCount: result.chunksCount,
+      maxCharsPerChunk: result.maxCharsPerChunk,
+      chunks: result.chunks,
       voiceName,
       persona,
       isQuotaFallback: result.isQuotaFallback,
+      budgetExceeded: result.budgetExceeded,
       cloudErrorReason: result.cloudErrorReason,
     });
   } catch (error: any) {
@@ -812,6 +1049,7 @@ app.post('/api/tts/generate', async (req: Request, res: Response) => {
         mimeType: 'audio/wav',
         duration: fallback.duration,
         charCount: (req.body?.text || '').length,
+        chunksCount: 1,
         voiceName: req.body?.voiceName || 'Kore',
         persona: req.body?.persona || 'ນາງ ຄຳຫຼ້າ',
         isQuotaFallback: true,
@@ -899,7 +1137,7 @@ app.post('/api/tts/generate-timeline', async (req: Request, res: Response) => {
       if (cue.instruction) styleDirectives.push(`Cue note: ${sanitizeTextForTts(cue.instruction)}`);
       if (globalInstruction) styleDirectives.push(`Master director: ${sanitizeTextForTts(globalInstruction)}`);
 
-      const speechRes = await generateSpeechAudio(
+      const speechRes = await generateLongSpeechAudio(
         cue.text.trim(),
         styleDirectives.join(' '),
         cueVoice,
@@ -909,6 +1147,11 @@ app.post('/api/tts/generate-timeline', async (req: Request, res: Response) => {
           gender: cueGender,
           persona: cuePersona,
           language: cueLanguage,
+        },
+        {
+          autoChunk: true,
+          chunkPreset: 'balanced',
+          pauseMs: 140,
         }
       );
 
@@ -1258,11 +1501,23 @@ app.post('/api/tts/dialogue', async (req: Request, res: Response) => {
       const stylePrompt = `${line.style || `Native ${langLabel} speaker (${line.speaker}) in ${context}`}. ${ageStyleHint}. Smooth transitions without clicks.`;
       const pacing = ageGroup === 'elderly' ? 'slow' : 'normal';
 
-      const resAudio = await generateSpeechAudio(line.text.trim(), stylePrompt, voiceName, pacing, {
-        ageGroup,
-        gender,
-        language: detectedLang,
-      });
+      const resAudio = await generateLongSpeechAudio(
+        line.text.trim(),
+        stylePrompt,
+        voiceName,
+        pacing,
+        {
+          ageGroup,
+          gender,
+          language: detectedLang,
+        },
+        {
+          autoChunk: true,
+          chunkPreset: 'balanced',
+          pauseMs: 140,
+          preferFlagship: true,
+        }
+      );
 
       if (resAudio.isQuotaFallback) {
         usedFallback = true;
@@ -1326,9 +1581,94 @@ app.post('/api/tts/dialogue', async (req: Request, res: Response) => {
 
 /**
  * Persistent Cloned Voices Vault (.cloned-voices.json + .cloned-audio/)
+ * Scoped per owner via HMAC-SHA256 signed HttpOnly session cookies, with
+ * strict path confinement, CSRF checks, magic-byte audio validation, and
+ * real Gemini multimodal audio analysis.
  */
 const CLONED_VOICES_FILE = path.resolve('.cloned-voices.json');
 const CLONED_AUDIO_DIR = path.resolve('.cloned-audio');
+const OWNER_COOKIE_NAME = 'laovoice_owner';
+const SESSION_SIGNING_SECRET =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
+    ? process.env.SESSION_SECRET.trim()
+    : crypto.randomBytes(32).toString('hex');
+
+const STRICT_VOICE_ID_RE = /^clone_[a-zA-Z0-9_-]{4,64}$/;
+
+function parseCookies(headerValue?: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!headerValue) return result;
+  for (const part of headerValue.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (key) result[key] = decodeURIComponent(val);
+  }
+  return result;
+}
+
+function signOwnerId(ownerId: string): string {
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(ownerId)
+    .digest('base64url');
+  return `${ownerId}.${sig}`;
+}
+
+function verifyOwnerToken(token?: string): string | null {
+  if (!token || typeof token !== 'string') return null;
+  const dotIdx = token.lastIndexOf('.');
+  if (dotIdx <= 0) return null;
+  const ownerId = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  if (!/^[a-zA-Z0-9_-]{8,64}$/.test(ownerId) || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(ownerId)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  return ownerId;
+}
+
+function isSecureRequest(req: Request): boolean {
+  const fwdProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || fwdProto === 'https' || process.env.NODE_ENV === 'production';
+}
+
+function getOrIssueOwnerSession(req: Request, res: Response): string {
+  const cookies = parseCookies(req.headers.cookie);
+  const existing = verifyOwnerToken(cookies[OWNER_COOKIE_NAME]);
+  if (existing) return existing;
+
+  const newOwnerId = `usr_${crypto.randomBytes(12).toString('base64url')}`;
+  const signed = signOwnerId(newOwnerId);
+  const cookieAttrs = isSecureRequest(req)
+    ? `${OWNER_COOKIE_NAME}=${encodeURIComponent(signed)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=2592000`
+    : `${OWNER_COOKIE_NAME}=${encodeURIComponent(signed)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`;
+  res.setHeader('Set-Cookie', cookieAttrs);
+  return newOwnerId;
+}
+
+function verifySameOriginOrHeader(req: Request): boolean {
+  const customHeader = String(req.headers['x-requested-with'] || '');
+  if (customHeader === 'LaoVoiceStudio') return true;
+
+  const origin = req.headers.origin;
+  if (!origin) return true; // Non-browser direct API/curl callers without browser cookies
+  try {
+    const parsedOrigin = new URL(origin);
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    return Boolean(expectedHost && parsedOrigin.host === expectedHost);
+  } catch {
+    return false;
+  }
+}
 
 function loadClonedVoices(): any[] {
   try {
@@ -1339,55 +1679,91 @@ function loadClonedVoices(): any[] {
         return parsed;
       }
     }
-  } catch (err) {
-    console.warn('Error loading cloned voices:', err);
+  } catch {
+    console.warn('Could not read cloned voices metadata file.');
   }
   return [];
 }
 
 function saveClonedVoices(voices: any[]): void {
   try {
-    fs.writeFileSync(CLONED_VOICES_FILE, JSON.stringify(voices, null, 2), 'utf-8');
-  } catch (err) {
-    console.warn('Error saving cloned voices:', err);
+    fs.writeFileSync(CLONED_VOICES_FILE, JSON.stringify(voices, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  } catch {
+    console.warn('Could not persist cloned voices metadata file.');
   }
 }
 
-function sanitizeVoiceIdForFile(id: string): string {
-  return String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+function resolveConfinedAudioPath(voiceId: string, ext: 'json' | 'b64' = 'json'): string | null {
+  if (!STRICT_VOICE_ID_RE.test(voiceId)) return null;
+  const resolved = path.resolve(CLONED_AUDIO_DIR, `${voiceId}.${ext}`);
+  if (!resolved.startsWith(CLONED_AUDIO_DIR + path.sep)) {
+    return null;
+  }
+  return resolved;
 }
 
-function saveClonedAudioSample(voiceId: string, base64Audio: string): boolean {
+function saveClonedAudioSample(voiceId: string, base64Audio: string, mimeType: string): boolean {
   try {
-    const safeId = sanitizeVoiceIdForFile(voiceId);
-    if (!safeId || !base64Audio) return false;
+    const filePath = resolveConfinedAudioPath(voiceId, 'json');
+    if (!filePath || !base64Audio) return false;
     if (!fs.existsSync(CLONED_AUDIO_DIR)) {
-      fs.mkdirSync(CLONED_AUDIO_DIR, { recursive: true });
+      fs.mkdirSync(CLONED_AUDIO_DIR, { recursive: true, mode: 0o700 });
     }
-    fs.writeFileSync(path.join(CLONED_AUDIO_DIR, `${safeId}.b64`), base64Audio, 'utf-8');
+    const payload = JSON.stringify({ mimeType, audioBase64: base64Audio });
+    fs.writeFileSync(filePath, payload, { encoding: 'utf-8', mode: 0o600 });
     return true;
-  } catch (err) {
-    console.warn('Error saving cloned audio sample:', err);
+  } catch {
+    console.warn('Failed to store cloned audio reference sample.');
     return false;
   }
 }
 
-function deleteClonedAudioSample(voiceId: string): void {
-  try {
-    const safeId = sanitizeVoiceIdForFile(voiceId);
-    if (!safeId) return;
-    const filePath = path.join(CLONED_AUDIO_DIR, `${safeId}.b64`);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+function readClonedAudioSample(voiceId: string): { audioBase64: string; mimeType: string } | null {
+  const jsonPath = resolveConfinedAudioPath(voiceId, 'json');
+  if (jsonPath && fs.existsSync(jsonPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8'));
+      if (parsed && typeof parsed.audioBase64 === 'string') {
+        return {
+          audioBase64: parsed.audioBase64,
+          mimeType: typeof parsed.mimeType === 'string' ? parsed.mimeType : 'audio/wav',
+        };
+      }
+    } catch {
+      return null;
     }
-  } catch (err) {
-    // ignore cleanup errors
+  }
+  // Legacy fallback for previously stored raw .b64 files
+  const legacyPath = resolveConfinedAudioPath(voiceId, 'b64');
+  if (legacyPath && fs.existsSync(legacyPath)) {
+    try {
+      const rawB64 = fs.readFileSync(legacyPath, 'utf-8').trim();
+      const bytes = Buffer.from(rawB64, 'base64');
+      const detected = detectAudioMimeFromBytes(bytes) || 'audio/webm';
+      return { audioBase64: rawB64, mimeType: detected };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function deleteClonedAudioSample(voiceId: string): void {
+  for (const ext of ['json', 'b64'] as const) {
+    try {
+      const filePath = resolveConfinedAudioPath(voiceId, ext);
+      if (filePath && fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch {
+      // ignore cleanup errors
+    }
   }
 }
 
-function stripInlineAudioFromProfile(voice: any): any {
+function toPublicVoiceProfile(voice: any): any {
   if (!voice || typeof voice !== 'object') return voice;
-  const { referenceAudioBase64, ...rest } = voice;
+  const { referenceAudioBase64, ownerId, ...rest } = voice;
   return {
     ...rest,
     isCloned: true,
@@ -1395,161 +1771,459 @@ function stripInlineAudioFromProfile(voice: any): any {
   };
 }
 
+function sanitizeIncomingVoiceProfile(raw: any, ownerId: string): any | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' && STRICT_VOICE_ID_RE.test(raw.id) ? raw.id : null;
+  if (!id) return null;
+
+  const language = ALLOWED_LANGUAGES.includes(raw.language) ? raw.language : 'thai';
+  const gender = ALLOWED_GENDERS.includes(raw.gender) ? raw.gender : 'male';
+  const ageGroup = ALLOWED_AGE_GROUPS.includes(raw.ageGroup) ? raw.ageGroup : 'adult';
+  const voiceName = ALLOWED_GEMINI_VOICES.includes(raw.voiceName) ? raw.voiceName : 'Puck';
+  const nameLao = String(raw.nameLao || 'My Voice').trim().slice(0, 80);
+  const nameEn = String(raw.nameEn || nameLao).trim().slice(0, 80);
+
+  return {
+    id,
+    ownerId,
+    language,
+    nameLao,
+    nameEn,
+    gender,
+    ageGroup,
+    ageLabel: String(raw.ageLabel || '').slice(0, 60) || (gender === 'female' ? 'Cloned Female' : 'Cloned Male'),
+    dialect: String(raw.dialect || 'standard').slice(0, 40),
+    dialectLabel: String(raw.dialectLabel || 'Personal Clone').slice(0, 60),
+    voiceName,
+    badge: 'CLONED',
+    description: String(raw.description || '').slice(0, 260),
+    avatarColor: 'from-amber-400 via-rose-500 to-indigo-600',
+    defaultPacing: ['slow', 'normal', 'fast'].includes(raw.defaultPacing) ? raw.defaultPacing : 'normal',
+    defaultInstruction: String(raw.defaultInstruction || '').slice(0, 1000),
+    previewIntroLao: String(raw.previewIntroLao || '').slice(0, 300),
+    isCloned: true,
+    hasReferenceAudio: Boolean(raw.hasReferenceAudio),
+    referenceMimeType: typeof raw.referenceMimeType === 'string' ? raw.referenceMimeType.slice(0, 40) : undefined,
+    sampleDurationSec: typeof raw.sampleDurationSec === 'number' && Number.isFinite(raw.sampleDurationSec) ? raw.sampleDurationSec : undefined,
+    analysisMode: ['gemini-audio', 'profile-fallback', 'demo'].includes(raw.analysisMode) ? raw.analysisMode : 'demo',
+    analysisSummary: typeof raw.analysisSummary === 'string' ? raw.analysisSummary.slice(0, 300) : undefined,
+    sampleQuality: ['good', 'fair', 'noisy'].includes(raw.sampleQuality) ? raw.sampleQuality : undefined,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt.slice(0, 40) : new Date().toISOString(),
+  };
+}
+
 /**
- * Get all persisted cloned voices
+ * Analyze real user audio sample via Gemini multimodal audio understanding
+ * to extract vocal timbre, pitch register, pacing, quality, and closest Gemini TTS persona.
+ */
+async function analyzeVoiceSampleWithGemini(params: {
+  audioBase64: string;
+  mimeType: string;
+  name: string;
+  language: string;
+  gender: 'male' | 'female';
+  ageGroup: string;
+  accent: string;
+  stylePrompt: string;
+}): Promise<{
+  voiceName: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr' | 'Aoede';
+  pacing: 'slow' | 'normal' | 'fast';
+  instruction: string;
+  analysisSummary: string;
+  sampleQuality: 'good' | 'fair' | 'noisy';
+  analysisMode: 'gemini-audio' | 'profile-fallback';
+}> {
+  const defaultVoice: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr' | 'Aoede' =
+    params.gender === 'female'
+      ? params.ageGroup === 'child'
+        ? 'Zephyr'
+        : params.ageGroup === 'elderly'
+        ? 'Aoede'
+        : 'Kore'
+      : params.ageGroup === 'child'
+      ? 'Puck'
+      : params.ageGroup === 'elderly'
+      ? 'Charon'
+      : 'Fenrir';
+
+  const fallbackInstruction = `Voice Style Profile (${params.name}): ${params.gender} ${params.ageGroup} speaker, ${params.accent || 'standard'} accent. ${params.stylePrompt || 'Warm, clear articulation, steady natural storytelling cadence, and smooth breathing transitions.'}`;
+
+  if (!process.env.GEMINI_API_KEY) {
+    return {
+      voiceName: defaultVoice,
+      pacing: 'normal',
+      instruction: fallbackInstruction,
+      analysisSummary: 'Configured using manual speaker metadata (Gemini API key unavailable).',
+      sampleQuality: 'fair',
+      analysisMode: 'profile-fallback',
+    };
+  }
+
+  try {
+    const prompt = `Listen carefully to the attached voice recording and analyze the speaker's real vocal acoustics for Text-to-Speech voice design.
+Speaker metadata provided by user:
+- Display Name: ${params.name}
+- Target Language: ${params.language} (accent/dialect: ${params.accent || 'standard'})
+- User-indicated Gender: ${params.gender}, Age Group: ${params.ageGroup}
+- User Style Notes: ${params.stylePrompt || 'None'}
+
+Choose the SINGLE closest Gemini prebuilt base voice from:
+- Female options: "Kore" (clear warm adult), "Aoede" (expressive smooth mature), "Zephyr" (bright youthful/light)
+- Male options: "Fenrir" (resonant warm baritone), "Charon" (deep calm mature), "Puck" (lively energetic youthful)
+
+Respond strictly as JSON with keys:
+{
+  "recommendedBaseVoice": "Kore" | "Puck" | "Charon" | "Fenrir" | "Zephyr" | "Aoede",
+  "recommendedPacing": "slow" | "normal" | "fast",
+  "sampleQuality": "good" | "fair" | "noisy",
+  "analysisSummary": "Concise 1-sentence factual description of pitch register, warmth, speaking pace, and clarity heard in the recording (max 180 chars).",
+  "voiceStylePrompt": "Detailed TTS style directive (max 420 chars) describing timbre, pitch inflection, articulation, cadence, and accent to closely match this speaker."
+}`;
+
+    const response = await callGeminiTextWithFallback({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inlineData: {
+                mimeType: params.mimeType,
+                data: params.audioBase64,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+      ],
+      config: {
+        responseMimeType: 'application/json',
+      },
+    });
+
+    const rawText = response?.text || '';
+    const parsed = JSON.parse(rawText);
+
+    const matchedVoice = ALLOWED_GEMINI_VOICES.includes(parsed.recommendedBaseVoice)
+      ? (parsed.recommendedBaseVoice as 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr' | 'Aoede')
+      : defaultVoice;
+    const matchedPacing: 'slow' | 'normal' | 'fast' = ['slow', 'normal', 'fast'].includes(parsed.recommendedPacing)
+      ? parsed.recommendedPacing
+      : 'normal';
+    const quality: 'good' | 'fair' | 'noisy' = ['good', 'fair', 'noisy'].includes(parsed.sampleQuality)
+      ? parsed.sampleQuality
+      : 'good';
+    const summary =
+      typeof parsed.analysisSummary === 'string' && parsed.analysisSummary.trim()
+        ? parsed.analysisSummary.trim().slice(0, 240)
+        : `Analyzed ${params.gender} ${params.ageGroup} voice matched to ${matchedVoice}.`;
+    const styleDirective =
+      typeof parsed.voiceStylePrompt === 'string' && parsed.voiceStylePrompt.trim()
+        ? `${parsed.voiceStylePrompt.trim().slice(0, 500)}${params.stylePrompt ? ` Additional user direction: ${params.stylePrompt}` : ''}`
+        : fallbackInstruction;
+
+    return {
+      voiceName: matchedVoice,
+      pacing: matchedPacing,
+      instruction: styleDirective,
+      analysisSummary: summary,
+      sampleQuality: quality,
+      analysisMode: 'gemini-audio',
+    };
+  } catch {
+    return {
+      voiceName: defaultVoice,
+      pacing: 'normal',
+      instruction: fallbackInstruction,
+      analysisSummary: 'Audio sample validated & stored; matched using speaker profile fallback (audio analysis temporarily unavailable).',
+      sampleQuality: 'fair',
+      analysisMode: 'profile-fallback',
+    };
+  }
+}
+
+/**
+ * Get all persisted cloned voices scoped to the current owner session
  */
 app.get('/api/tts/cloned-voices', (req: Request, res: Response) => {
-  const voices = loadClonedVoices().map(stripInlineAudioFromProfile);
-  res.json({ voices });
+  const ownerId = getOrIssueOwnerSession(req, res);
+  const allVoices = loadClonedVoices();
+  const ownedVoices = allVoices
+    .filter((v) => v && v.ownerId === ownerId)
+    .map(toPublicVoiceProfile);
+  res.json({ voices: ownedVoices });
 });
 
 /**
- * Save or upsert a cloned voice profile into persistent storage
+ * Save or upsert a cloned voice profile (e.g., Demo clone or profile update) scoped to owner
  */
 app.post('/api/tts/cloned-voices', (req: Request, res: Response) => {
+  if (!verifySameOriginOrHeader(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected' });
+  }
+
   try {
-    const voice = req.body?.voice || req.body;
-    if (!voice || !voice.id) {
-      return res.status(400).json({ error: 'Invalid voice profile' });
+    const ownerId = getOrIssueOwnerSession(req, res);
+    const rawVoice = req.body?.voice || req.body;
+    const cleanProfile = sanitizeIncomingVoiceProfile(rawVoice, ownerId);
+    if (!cleanProfile) {
+      return res.status(400).json({ error: 'Invalid voice profile payload or ID format' });
     }
 
-    if (voice.referenceAudioBase64) {
-      saveClonedAudioSample(voice.id, voice.referenceAudioBase64);
-    }
-
-    const cleanProfile = stripInlineAudioFromProfile(voice);
     const existing = loadClonedVoices();
-    const updated = [cleanProfile, ...existing.filter((v) => v.id !== cleanProfile.id)];
+    const conflictingOwner = existing.find((v) => v.id === cleanProfile.id && v.ownerId && v.ownerId !== ownerId);
+    if (conflictingOwner) {
+      return res.status(403).json({ error: 'You do not have permission to modify this voice profile' });
+    }
+
+    const ownerCount = existing.filter((v) => v.ownerId === ownerId && v.id !== cleanProfile.id).length;
+    if (ownerCount >= VOICE_CLONE_LIMITS.MAX_CLONED_VOICES_PER_USER) {
+      return res.status(400).json({
+        error: `Maximum of ${VOICE_CLONE_LIMITS.MAX_CLONED_VOICES_PER_USER} saved cloned voices reached. Please delete an older voice first.`,
+      });
+    }
+
+    const existingOwn = existing.find((v) => v.id === cleanProfile.id && v.ownerId === ownerId);
+    const mergedProfile = {
+      ...cleanProfile,
+      hasReferenceAudio: Boolean(cleanProfile.hasReferenceAudio || existingOwn?.hasReferenceAudio),
+      referenceMimeType: cleanProfile.referenceMimeType || existingOwn?.referenceMimeType,
+    };
+
+    const updated = [mergedProfile, ...existing.filter((v) => v.id !== mergedProfile.id)];
     saveClonedVoices(updated);
 
-    return res.json({ success: true, voice: cleanProfile, voices: updated });
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to save cloned voice' });
+    const publicOwned = updated.filter((v) => v.ownerId === ownerId).map(toPublicVoiceProfile);
+    return res.json({ success: true, voice: toPublicVoiceProfile(mergedProfile), voices: publicOwned });
+  } catch {
+    return res.status(500).json({ error: 'Failed to save cloned voice profile' });
   }
 });
 
 /**
- * Get reference audio sample for a cloned voice (if saved)
+ * Get private reference audio sample for an owned cloned voice
  */
 app.get('/api/tts/cloned-voices/:id/audio', (req: Request, res: Response) => {
-  const safeId = sanitizeVoiceIdForFile(req.params.id);
-  if (!safeId) {
+  const ownerId = getOrIssueOwnerSession(req, res);
+  const voiceId = String(req.params.id || '');
+  if (!STRICT_VOICE_ID_RE.test(voiceId)) {
     return res.status(400).json({ error: 'Invalid voice ID' });
   }
-  const filePath = path.join(CLONED_AUDIO_DIR, `${safeId}.b64`);
-  if (!fs.existsSync(filePath)) {
+
+  const record = loadClonedVoices().find((v) => v.id === voiceId);
+  if (!record || record.ownerId !== ownerId) {
     return res.status(404).json({ error: 'Reference audio not found' });
   }
-  try {
-    const audioBase64 = fs.readFileSync(filePath, 'utf-8');
-    return res.json({ audioBase64 });
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to read reference audio' });
+
+  const sample = readClonedAudioSample(voiceId);
+  if (!sample) {
+    return res.status(404).json({ error: 'Reference audio not found' });
   }
+
+  res.setHeader('Cache-Control', 'private, no-store');
+  return res.json({ audioBase64: sample.audioBase64, mimeType: sample.mimeType });
 });
 
 /**
- * Delete a cloned voice from persistent storage
+ * Delete a cloned voice and its private reference audio (owner-verified)
  */
 app.delete('/api/tts/cloned-voices/:id', (req: Request, res: Response) => {
-  const targetId = req.params.id;
+  if (!verifySameOriginOrHeader(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected' });
+  }
+
+  const ownerId = getOrIssueOwnerSession(req, res);
+  const targetId = String(req.params.id || '');
+  if (!STRICT_VOICE_ID_RE.test(targetId)) {
+    return res.status(400).json({ error: 'Invalid voice ID' });
+  }
+
   const existing = loadClonedVoices();
+  const target = existing.find((v) => v.id === targetId);
+  if (!target) {
+    return res.status(404).json({ error: 'Cloned voice not found' });
+  }
+  if (target.ownerId !== ownerId) {
+    return res.status(403).json({ error: 'You do not have permission to delete this voice' });
+  }
+
   const updated = existing.filter((v) => v.id !== targetId);
   saveClonedVoices(updated);
   deleteClonedAudioSample(targetId);
-  return res.json({ success: true, voices: updated });
+
+  const publicOwned = updated.filter((v) => v.ownerId === ownerId).map(toPublicVoiceProfile);
+  return res.json({ success: true, voices: publicOwned });
 });
 
 /**
- * AI Voice Cloning & Neural Persona Profiler
- * Analyzes speaker's audio clip (timbre, pitch, cadence, tone),
- * verifies consent, saves the cloned voice persistently to the system,
- * and generates a personalized Voice Persona profile
- * that can be synthesized across Lao, Thai, Isan, and English.
+ * AI Voice Profile Cloning (Gemini Multimodal Audio Analysis + Voice Design)
+ * Strictly validates audio magic bytes, size, duration, metadata, and consent,
+ * analyzes vocal traits with Gemini multimodal audio understanding,
+ * and saves the profile & private reference sample scoped to the current owner.
  */
 app.post('/api/tts/clone-voice', async (req: Request, res: Response) => {
+  if (!verifySameOriginOrHeader(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected' });
+  }
+
   try {
+    const ownerId = getOrIssueOwnerSession(req, res);
     const {
-      name = 'My Voice',
+      name = '',
       language = 'thai',
       gender = 'male',
       ageGroup = 'adult',
       accent = 'standard',
       stylePrompt = '',
       audioBase64,
-      consentConfirmed = true,
-    } = req.body;
+      sampleDurationSec,
+      consentConfirmed = false,
+    } = req.body || {};
 
+    // 1. Validate metadata & consent
+    const metaErr = validateVoiceCloneMetadata({
+      name,
+      language,
+      gender,
+      ageGroup,
+      stylePrompt,
+      consentConfirmed,
+    });
+    if (metaErr) {
+      return res.status(400).json({ error: metaErr.message, code: metaErr.code });
+    }
+
+    // 2. Validate raw base64 audio payload
     if (!audioBase64 || typeof audioBase64 !== 'string') {
-      return res.status(400).json({ error: 'ກະລຸນາອັດສຽງ ຫຼື ອັບໂຫຼດໄຟລ໌ສຽງຕົວຢ່າງ (Please provide an audio sample to clone)' });
+      return res.status(400).json({
+        error: 'Please record or upload a valid audio sample before creating a cloned voice.',
+        code: 'MISSING_AUDIO',
+      });
     }
 
-    if (!consentConfirmed) {
-      return res.status(400).json({ error: 'ກະລຸນາຍິນຍອມຂໍ້ກຳນົດສິດທິສຽງ (Voice ownership consent required)' });
+    const strippedBase64 = audioBase64.includes(',')
+      ? audioBase64.slice(audioBase64.indexOf(',') + 1).trim()
+      : audioBase64.trim();
+
+    if (!strippedBase64 || !/^[A-Za-z0-9+/=\s]+$/.test(strippedBase64)) {
+      return res.status(400).json({
+        error: 'Audio data is malformed. Please re-record or upload a valid audio file.',
+        code: 'UNSUPPORTED_FORMAT',
+      });
     }
 
-    // Determine base neural voice engine mapping
-    let baseVoiceName = 'Puck';
-    if (gender === 'female') {
-      baseVoiceName = ageGroup === 'child' ? 'Zephyr' : ageGroup === 'elderly' ? 'Aoede' : 'Kore';
-    } else {
-      baseVoiceName = ageGroup === 'child' ? 'Puck' : ageGroup === 'elderly' ? 'Charon' : 'Fenrir';
+    const audioBuffer = Buffer.from(strippedBase64, 'base64');
+    const detectedMime = detectAudioMimeFromBytes(audioBuffer);
+    if (!detectedMime) {
+      return res.status(400).json({
+        error: 'Unsupported or corrupted audio file. Please upload WAV, MP3, M4A, OGG, WebM, or FLAC audio.',
+        code: 'UNSUPPORTED_FORMAT',
+      });
     }
 
-    // Estimate sample length
-    const audioBuffer = Buffer.from(audioBase64, 'base64');
-    const estimatedDurationSec = Math.max(1, Math.round(audioBuffer.length / 48000));
+    // 3. Measure duration (exact for WAV, client-measured fallback for compressed formats)
+    const wavDuration = extractWavDurationSec(audioBuffer);
+    const clientDuration =
+      typeof sampleDurationSec === 'number' && Number.isFinite(sampleDurationSec) && sampleDurationSec > 0
+        ? Math.round(sampleDurationSec * 10) / 10
+        : null;
+    const effectiveDurationSec = wavDuration ?? clientDuration;
 
-    // Synthesize personalized voice prompt instruction
-    const cloneInstruction = `Voice Replication: Emulate the authentic vocal timbre and characteristics of the user's voice (${name}): ${gender === 'female' ? 'female' : 'male'} speaker, ${accent || 'natural'} inflection. ${stylePrompt ? stylePrompt : 'Natural, warm storytelling tone, articulate pacing, clear vowel duration, and authentic human breathing rhythm.'}`;
+    const audioErr = validateAudioSampleSizeAndDuration({
+      byteLength: audioBuffer.length,
+      durationSec: effectiveDurationSec,
+    });
+    if (audioErr) {
+      return res.status(400).json({ error: audioErr.message, code: audioErr.code });
+    }
 
-    const newVoiceId = `clone_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    // 4. Enforce per-owner vault capacity
+    const existingVoices = loadClonedVoices();
+    const ownerVoicesCount = existingVoices.filter((v) => v.ownerId === ownerId).length;
+    if (ownerVoicesCount >= VOICE_CLONE_LIMITS.MAX_CLONED_VOICES_PER_USER) {
+      return res.status(400).json({
+        error: `Maximum of ${VOICE_CLONE_LIMITS.MAX_CLONED_VOICES_PER_USER} saved cloned voices reached. Delete an unused voice to create a new one.`,
+        code: 'LIMIT_REACHED',
+      });
+    }
+
+    const trimmedName = String(name).trim().slice(0, VOICE_CLONE_LIMITS.MAX_NAME_LENGTH);
+    const cleanStylePrompt = String(stylePrompt || '').trim().slice(0, VOICE_CLONE_LIMITS.MAX_STYLE_NOTE_LENGTH);
+    const cleanAccent = String(accent || 'standard').trim().slice(0, 40);
+
+    // 5. Real Gemini multimodal audio analysis
+    const analysis = await analyzeVoiceSampleWithGemini({
+      audioBase64: strippedBase64,
+      mimeType: detectedMime,
+      name: trimmedName,
+      language,
+      gender,
+      ageGroup,
+      accent: cleanAccent,
+      stylePrompt: cleanStylePrompt,
+    });
+
+    const newVoiceId = `clone_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const savedAudio = saveClonedAudioSample(newVoiceId, strippedBase64, detectedMime);
 
     const previewIntroByLang =
       language === 'lao'
-        ? `ສະບາຍດີ! ຂ້ອຍແມ່ນ ${name} ສຽງໂຄລນ AI ສ່ວນຕົວ.`
+        ? `ສະບາຍດີ! ຂ້ອຍແມ່ນ ${trimmedName} ສຽງໂຄລນ AI ສ່ວນຕົວ.`
         : language === 'english'
-        ? `Hello! I am ${name}, your personalized AI cloned voice.`
-        : `สวัสดีครับ/ค่ะ นี่คือ ${name} เสียงโคลน AI ประจำตัวของคุณค่ะ`;
-
-    // Persist sample audio to disk and store lightweight profile in .cloned-voices.json
-    const savedAudio = saveClonedAudioSample(newVoiceId, audioBase64);
+        ? `Hello! I am ${trimmedName}, your personalized AI voice profile.`
+        : `สวัสดีครับ/ค่ะ นี่คือ ${trimmedName} เสียงโคลน AI ประจำตัวของคุณ`;
 
     const clonedVoiceProfile = {
       id: newVoiceId,
-      language: language || 'thai',
-      nameLao: `${name} (ສຽງໂຄລນ)`,
-      nameEn: `${name} (Cloned Voice)`,
-      gender: (gender === 'female' ? 'female' : 'male') as 'female' | 'male',
-      ageGroup: (ageGroup || 'adult') as any,
-      ageLabel: gender === 'female' ? 'ສຽງຍິງໂຄລນ (Cloned Female)' : 'ສຽງຊາຍໂຄລນ (Cloned Male)',
-      dialect: accent || 'native',
-      dialectLabel: 'ໂຄລນສຽງສ່ວນຕົວ (Personal Clone)',
-      voiceName: baseVoiceName as any,
+      ownerId,
+      language,
+      nameLao: trimmedName,
+      nameEn: trimmedName,
+      gender,
+      ageGroup,
+      ageLabel:
+        language === 'english'
+          ? `${gender === 'female' ? 'Female' : 'Male'} · ${ageGroup}`
+          : gender === 'female'
+          ? 'ສຽງຍິງໂຄລນ / หญิง'
+          : 'ສຽງຊາຍໂຄລນ / ชาย',
+      dialect: cleanAccent,
+      dialectLabel: cleanAccent === 'isan' ? 'Isan / อีสาน' : 'Personal Voice Profile',
+      voiceName: analysis.voiceName,
       badge: 'CLONED',
-      description: `ສຽງໂຄລນພິເສດຈາກໄຟລ໌ສຽງຕົວຢ່າງ • ${gender === 'female' ? 'ຍິງ' : 'ຊາຍ'} • ສຳນຽງ ${accent || 'ທຳມະຊາດ'}`,
+      description: analysis.analysisSummary,
       avatarColor: 'from-amber-400 via-rose-500 to-indigo-600',
-      defaultPacing: 'normal' as const,
-      defaultInstruction: cloneInstruction,
+      defaultPacing: analysis.pacing,
+      defaultInstruction: analysis.instruction,
       previewIntroLao: previewIntroByLang,
       isCloned: true,
       hasReferenceAudio: savedAudio,
+      referenceMimeType: detectedMime,
+      sampleDurationSec: effectiveDurationSec ?? undefined,
+      analysisMode: analysis.analysisMode,
+      analysisSummary: analysis.analysisSummary,
+      sampleQuality: analysis.sampleQuality,
       createdAt: new Date().toISOString(),
     };
 
-    const existingVoices = loadClonedVoices();
     saveClonedVoices([clonedVoiceProfile, ...existingVoices]);
 
     return res.json({
       success: true,
-      clonedVoice: clonedVoiceProfile,
-      sampleDurationSec: estimatedDurationSec,
-      message: 'ສ້າງ ແລະ ບັນທຶກໂມເດລສຽງໂຄລນເຂົ້າລະບົບສຳເລັດແລ້ວ (Voice clone saved successfully)',
+      clonedVoice: toPublicVoiceProfile(clonedVoiceProfile),
+      sampleDurationSec: effectiveDurationSec,
+      detectedMimeType: detectedMime,
+      analysisMode: analysis.analysisMode,
+      analysisSummary: analysis.analysisSummary,
+      sampleQuality: analysis.sampleQuality,
+      message:
+        analysis.analysisMode === 'gemini-audio'
+          ? 'Audio sample analyzed with Gemini and saved to your voice vault.'
+          : 'Audio sample validated and saved using profile calibration.',
     });
-  } catch (error: any) {
-    console.error('Voice clone error:', error);
+  } catch {
+    console.error('Voice clone processing failed.');
     return res.status(500).json({
-      error: error.message || 'ເກີດຂໍ້ຜິດພາດໃນການໂຄລນສຽງ (Voice cloning failed)',
+      error: 'Unable to process voice sample right now. Please try again.',
     });
   }
 });

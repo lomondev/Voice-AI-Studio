@@ -147,7 +147,7 @@ export default function App() {
   const [currentLanguage, setCurrentLanguage] = useState<LanguageMode>(
     () => initialSettings?.language || 'lao'
   );
-  const [activeTab, setActiveTab] = useState<'timeline' | 'single' | 'dialogue' | 'clone'>('timeline');
+  const [activeTab, setActiveTab] = useState<'timeline' | 'single' | 'dialogue' | 'clone'>('single');
   const [selectedFont, setSelectedFont] = useState<'phetsarath' | 'noto-sans' | 'noto-serif'>(
     () => initialSettings?.font || 'noto-sans'
   );
@@ -204,13 +204,15 @@ export default function App() {
     return langVoice || ALL_VOICE_PERSONAS[0];
   });
 
-  // Load persisted cloned voices from server on mount & sync any local-only voices
+  // Load persisted cloned voices from server on mount & sync any local-only demo voices
   useEffect(() => {
     let cancelled = false;
 
     const loadPersistedClonedVoices = async () => {
       try {
-        const res = await fetch('/api/tts/cloned-voices');
+        const res = await fetch('/api/tts/cloned-voices', {
+          credentials: 'same-origin',
+        });
         if (!res.ok) return;
         const data = await res.json();
         const serverVoices: VoicePersona[] = Array.isArray(data.voices) ? data.voices : [];
@@ -225,17 +227,25 @@ export default function App() {
           const missingOnServer: VoicePersona[] = [];
           for (const v of localPrev) {
             if (!mergedMap.has(v.id)) {
-              const clean = sanitizeVoiceForStorage(v);
+              // Local-only profile does not have server-side private audio in this session
+              const clean: VoicePersona = {
+                ...sanitizeVoiceForStorage(v),
+                hasReferenceAudio: false,
+              };
               mergedMap.set(v.id, clean);
               missingOnServer.push(clean);
             }
           }
 
-          // Sync any local-only voices up to the backend
+          // Sync any local-only voices up to the backend under the current session
           missingOnServer.forEach((v) => {
             fetch('/api/tts/cloned-voices', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'LaoVoiceStudio',
+              },
               body: JSON.stringify({ voice: v }),
             }).catch(() => {});
           });
@@ -263,7 +273,7 @@ export default function App() {
     };
   }, []);
 
-  const handleVoiceCreated = (newVoice: VoicePersona) => {
+  const handleVoiceCreated = (newVoice: VoicePersona, alreadySavedOnServer = false) => {
     const compactVoice = sanitizeVoiceForStorage(newVoice);
 
     setCustomVoices((prev) => {
@@ -272,36 +282,57 @@ export default function App() {
       return updated;
     });
 
-    // Ensure voice is saved on backend system storage as well
-    fetch('/api/tts/cloned-voices', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ voice: compactVoice }),
-    }).catch((err) => {
-      console.warn('Error persisting cloned voice to backend:', err);
-    });
+    if (!alreadySavedOnServer) {
+      fetch('/api/tts/cloned-voices', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'LaoVoiceStudio',
+        },
+        body: JSON.stringify({ voice: compactVoice }),
+      }).catch((err) => {
+        console.warn('Error persisting cloned voice to backend:', err);
+      });
+    }
 
     setSelectedVoice(compactVoice);
-    showToast(`ໂຄລນ ແລະ ບັນທຶກສຽງ "${compactVoice.nameLao}" ເຂົ້າລະບົບສຳເລັດແລ້ວ!`);
+    setPacing(compactVoice.defaultPacing || 'normal');
+    if (compactVoice.defaultInstruction) {
+      setInstruction(compactVoice.defaultInstruction);
+    }
+    showToast(`Saved voice profile "${compactVoice.nameLao}"`);
   };
 
-  const handleDeleteCustomVoice = (voiceId: string) => {
+  const handleDeleteCustomVoice = async (voiceId: string) => {
+    try {
+      const res = await fetch(`/api/tts/cloned-voices/${encodeURIComponent(voiceId)}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'LaoVoiceStudio',
+        },
+      });
+      if (!res.ok && res.status !== 404) {
+        const errData = await res.json().catch(() => ({}));
+        showToast(errData.error || 'Could not delete cloned voice', 'error');
+        return;
+      }
+    } catch {
+      showToast('Network error while deleting voice profile', 'error');
+      return;
+    }
+
     setCustomVoices((prev) => {
       const updated = prev.filter((v) => v.id !== voiceId);
       persistClonedVoicesLocally(updated);
       return updated;
     });
 
-    fetch(`/api/tts/cloned-voices/${encodeURIComponent(voiceId)}`, {
-      method: 'DELETE',
-    }).catch((err) => {
-      console.warn('Error deleting cloned voice from backend:', err);
-    });
-
     if (selectedVoice.id === voiceId) {
       setSelectedVoice(availableVoices.find((v) => v.id !== voiceId) || ALL_VOICE_PERSONAS[0]);
     }
-    showToast('ລຶບສຽງໂຄລນອອກຈາກລະບົບຮຽບຮ້ອຍແລ້ວ');
+    showToast('Deleted cloned voice profile');
   };
 
   const [instruction, setInstruction] = useState<string>(() => {
@@ -443,9 +474,19 @@ export default function App() {
 
   // Select voice persona
   const handleSelectVoice = (voice: VoicePersona) => {
+    const prevVoice = selectedVoice;
     setSelectedVoice(voice);
-    setPacing(voice.defaultPacing);
-    if (!instruction || instruction === selectedVoice.defaultInstruction) {
+    setPacing(voice.defaultPacing || 'normal');
+    const isClonedTarget = Boolean(voice.isCloned || voice.id.startsWith('clone_'));
+    const isUsingDefaultTemplate = (LANGUAGE_INSTRUCTION_TEMPLATES[currentLanguage] || []).some(
+      (tpl) => tpl.instruction === instruction
+    );
+    if (
+      isClonedTarget ||
+      !instruction ||
+      instruction === prevVoice.defaultInstruction ||
+      isUsingDefaultTemplate
+    ) {
       setInstruction(voice.defaultInstruction);
     }
   };
@@ -809,8 +850,10 @@ export default function App() {
       <main className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 py-3.5 w-full space-y-3.5 flex-1">
         {activeTab !== 'clone' && (
           <>
-            {/* System Settings Memory & Persistence Bar */}
+            {/* Unified Language & Settings Bar */}
             <SystemSettingsBar
+              currentLanguage={currentLanguage}
+              onSelectLanguage={handleSelectLanguage}
               selectedVoice={selectedVoice}
               emotion={emotion}
               pacing={pacing}
@@ -823,7 +866,7 @@ export default function App() {
               hasSavedSettings={Boolean(savedSettingsState)}
             />
 
-            {/* Voice Personas Panel */}
+            {/* Compact Voice Persona Selector (Expandable Grid) */}
             <VoiceSelector
               currentLanguage={currentLanguage}
               availableVoices={availableVoices}
@@ -836,7 +879,7 @@ export default function App() {
               onSaveSettings={handleSaveSettings}
             />
 
-            {/* AI Prompt Instruction Director */}
+            {/* Collapsible AI Prompt Instruction Director */}
             <InstructionDirector
               currentLanguage={currentLanguage}
               instruction={instruction}
@@ -876,10 +919,23 @@ export default function App() {
             emotion={emotion}
             pacing={pacing}
             onInsertParticle={handleInsertParticle}
+            onSendChunksToTimeline={(newCues) => {
+              setCues(newCues);
+              setMasterAudioBase64(null);
+              setCurrentPlayTime(0);
+              setIsPlayingMaster(false);
+              setActiveTab('timeline');
+              showToast(`Sent ${newCues.length} Google AI safe chunks to Timeline!`);
+            }}
           />
         )}
 
-        {activeTab === 'dialogue' && <DialogueStudio currentLanguage={currentLanguage} />}
+        {activeTab === 'dialogue' && (
+          <DialogueStudio
+            currentLanguage={currentLanguage}
+            customVoices={customVoices}
+          />
+        )}
 
         {activeTab === 'clone' && (
           <VoiceCloningStudio
